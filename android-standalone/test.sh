@@ -100,6 +100,21 @@ assert_not_contains "$MANIFEST" 'com.android.virtualization.terminal' \
   'standalone APK must not query or depend on Linux Terminal'
 assert_not_contains "$MANIFEST" 'AgentWatchdogService' \
   'standalone APK must not declare the AVF watchdog'
+assert_contains "$MANIFEST" 'android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING' \
+  'Android 14 remoteMessaging foreground-service permission is missing'
+assert_contains "$MANIFEST" 'android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE' \
+  'Android 14 connectedDevice foreground-service permission is missing'
+assert_contains "$MANIFEST" 'android:foregroundServiceType="remoteMessaging"' \
+  'Android 14 remoteMessaging service type is missing'
+assert_contains "$MANIFEST" 'android:foregroundServiceType="connectedDevice"' \
+  'Android 14 connectedDevice service type is missing'
+assert_contains "$MANIFEST" 'android:permission="android.permission.BIND_INCALL_SERVICE"' \
+  'the default-dialer InCallService binding permission is missing'
+assert_contains "$MANIFEST" 'android:permission="android.permission.BROADCAST_SMS"' \
+  'the SMS_RECEIVED receiver must remain protected by BROADCAST_SMS'
+assert_contains "$ROOT/../android/phone-control-app/src/com/airsim/phonecontrol/Android14Compatibility.java" \
+  'requiresFullScreenIntentAccess' \
+  'the shared Android 14 compatibility policy is missing'
 
 "$ROOT/../android/phone-control-app/test.sh"
 "$ROOT/../android/phone-audio-bridge/build.sh"
@@ -110,11 +125,15 @@ sh "$ROOT/../android/phone-control-app/test-gateway-lifecycle.sh"
 sh "$ROOT/../android/phone-control-app/test-owned-dial.sh"
 sh "$ROOT/../android/phone-control-app/test-pure-local-integration.sh"
 APK="$ROOT/build/android/AirSIM-Android-Standalone-debug.apk"
+SDK=${ANDROID_SDK_ROOT:-/opt/homebrew/share/android-commandlinetools}
 APKANALYZER=${APKANALYZER:-$(command -v apkanalyzer || true)}
 if [ -z "$APKANALYZER" ]; then
   echo "FAIL: apkanalyzer is required to verify the built role manifest" >&2
   exit 1
 fi
+# apkanalyzer derives its SDK root from toolsdir rather than ANDROID_SDK_ROOT.
+# Point it at the same command-line tools tree used for this build.
 JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home} \
+  JAVA_OPTS="${JAVA_OPTS:-} -Dcom.android.sdklib.toolsdir=$SDK/cmdline-tools/latest" \
   "$APKANALYZER" manifest print "$APK" | python3 "$ROOT/test/verify_dialer_manifest.py"
 echo "Standalone Bridge tests passed"

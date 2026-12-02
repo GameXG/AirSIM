@@ -140,6 +140,18 @@ public final class CoreTests {
 						36, true, true, true, true, true, true, false, false));
 		assertArrayEquals(new String[0], RuntimePermissionPolicy.missingPermissions(
 				30, true, true, true, true, true, true, false, false));
+		assertTrue(!Android14Compatibility.requiresFullScreenIntentAccess(33));
+		assertTrue(Android14Compatibility.requiresFullScreenIntentAccess(34));
+		assertTrue(!Android14Compatibility.needsFullScreenIntentAccess(33, false));
+		assertTrue(!Android14Compatibility.needsFullScreenIntentAccess(34, true));
+		assertTrue(Android14Compatibility.needsFullScreenIntentAccess(34, false));
+		assertTrue(Android14Compatibility.canPresentFullScreenCall(33, false));
+		assertTrue(!Android14Compatibility.canPresentFullScreenCall(34, false));
+		assertTrue(Android14Compatibility.canPresentFullScreenCall(34, true));
+		assertTrue(!Android14Compatibility.shouldUseCallStyle(30));
+		assertTrue(Android14Compatibility.shouldUseCallStyle(31));
+		assertTrue(Android14Compatibility.hasOutgoingSmsPrerequisites(true, true));
+		assertTrue(!Android14Compatibility.hasOutgoingSmsPrerequisites(true, false));
 		assertArrayEquals(new String[]{"android.permission.READ_SMS"},
 				invokeOptionalInboxPermissions(false, false));
 		assertArrayEquals(new String[0], invokeOptionalInboxPermissions(true, false));

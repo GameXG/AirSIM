@@ -2,8 +2,9 @@ package com.airsim.phonecontrol;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.role.RoleManager;
 import android.app.AlertDialog;
+import android.app.NotificationManager;
+import android.app.role.RoleManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -401,6 +402,11 @@ public final class MainActivity extends Activity {
         connectionCard.addView(connectionTitle, matchWithTop(5));
         connectionCard.addView(label(connectionDetail, 13, MUTED, Gravity.START), matchWithTop(5));
         root.addView(connectionCard, matchWithTop(12));
+
+        if (Android14Compatibility.needsFullScreenIntentAccess(
+                Build.VERSION.SDK_INT, canUseFullScreenIntent())) {
+            root.addView(android14FullScreenNotice(), matchWithTop(10));
+        }
 
         LinearLayout bluetoothCard = card(SURFACE, 18);
         bluetoothCard.setOrientation(LinearLayout.VERTICAL);
@@ -888,6 +894,9 @@ public final class MainActivity extends Activity {
         });
         root.addView(heartbeat, matchWithTop(10));
         root.addView(heartbeatResult, matchWithTop(6));
+
+        root.addView(sectionTitle("Android 14 兼容与权限"), matchWithTop(22));
+        root.addView(android14CompatibilityCard(), matchWithTop(10));
 
         CheckBox debugEnabled = new CheckBox(this);
         debugEnabled.setText("启用 Debug 模式");
@@ -2245,6 +2254,126 @@ public final class MainActivity extends Activity {
         RoleManager manager = getSystemService(RoleManager.class);
         return manager != null && manager.isRoleAvailable(RoleManager.ROLE_DIALER)
                 && manager.isRoleHeld(RoleManager.ROLE_DIALER);
+    }
+
+    private boolean canUseFullScreenIntent() {
+        if (!Android14Compatibility.requiresFullScreenIntentAccess(Build.VERSION.SDK_INT)) return true;
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        return manager != null && manager.canUseFullScreenIntent();
+    }
+
+    private void openFullScreenIntentAccess() {
+        if (!Android14Compatibility.requiresFullScreenIntentAccess(Build.VERSION.SDK_INT)) return;
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (RuntimeException error) {
+            BridgeLog.error("full_screen_intent_settings_open_failed", error);
+            openAppDetailsSettings();
+        }
+    }
+
+    private void openAppDetailsSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (RuntimeException error) {
+            BridgeLog.error("app_details_settings_open_failed", error);
+            toast("无法打开应用设置，请在系统设置中手动选择 AirSIM");
+        }
+    }
+
+    private View android14FullScreenNotice() {
+        LinearLayout notice = card(Color.rgb(57, 45, 24), 20);
+        notice.setOrientation(LinearLayout.VERTICAL);
+        notice.setPadding(dp(16), dp(14), dp(16), dp(14));
+        notice.addView(label("Android 14 全屏来电权限未开启", 15, WARNING, Gravity.START));
+        notice.addView(description("锁屏来电仍会显示可接听、拒接和挂断的横幅，"
+                + "但不会自动打开来电页。该权限由系统特殊应用访问控制，AirSIM 不能静默绕过。"),
+                matchWithTop(6));
+        TextView open = secondaryButton("打开全屏来电权限");
+        open.setOnClickListener(ignored -> openFullScreenIntentAccess());
+        notice.addView(open, matchWithTop(10));
+        return notice;
+    }
+
+    private View android14CompatibilityCard() {
+        LinearLayout compatibility = card(SURFACE, 22);
+        compatibility.setOrientation(LinearLayout.VERTICAL);
+        compatibility.setPadding(dp(16), dp(16), dp(16), dp(16));
+        compatibility.addView(overline("Android 14+ 运行条件"));
+        compatibility.addView(label("Android " + Build.VERSION.RELEASE + " · API "
+                + Build.VERSION.SDK_INT + " · targetSdk 35", 14, TEXT, Gravity.START),
+                matchWithTop(5));
+
+        boolean fullScreen = canUseFullScreenIntent();
+        boolean notifications = Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean callPermission = checkSelfPermission(Manifest.permission.CALL_PHONE)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean sendSms = checkSelfPermission(Manifest.permission.SEND_SMS)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean receiveSms = checkSelfPermission(Manifest.permission.RECEIVE_SMS)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean readSms = checkSelfPermission(Manifest.permission.READ_SMS)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean readPhoneState = checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean bluetooth = hasVoBLEPermissions();
+
+        addCompatibilityRow(compatibility, "全屏来电",
+                !Android14Compatibility.requiresFullScreenIntentAccess(Build.VERSION.SDK_INT)
+                        ? "系统版本无需单独授权"
+                        : fullScreen ? "已允许" : "未允许（锁屏显示操作横幅）",
+                fullScreen ? PRIMARY : WARNING);
+        addCompatibilityRow(compatibility, "通知权限",
+                notifications ? "已允许" : "未允许（前台服务可运行，但通知不显示）",
+                notifications ? PRIMARY : WARNING);
+        addCompatibilityRow(compatibility, "默认电话应用",
+                dialerRoleHeld() ? "已启用" : "未启用（无法控制 Android 通话）",
+                dialerRoleHeld() ? PRIMARY : WARNING);
+        addCompatibilityRow(compatibility, "电话权限",
+                callPermission
+                        ? (readPhoneState ? "已授权（含通话卡信息）" : "已授权；读取通话卡信息未授权")
+                        : "未授权（无法拨号）",
+                callPermission ? (readPhoneState ? PRIMARY : WARNING) : WARNING);
+        addCompatibilityRow(compatibility, "短信权限",
+                Android14Compatibility.hasOutgoingSmsPrerequisites(sendSms, receiveSms)
+                        ? (readSms ? "可收发；收件箱兜底已授权" : "可收发；收件箱兜底未授权")
+                        : "缺少发送或接收权限",
+                Android14Compatibility.hasOutgoingSmsPrerequisites(sendSms, receiveSms)
+                        ? (readSms ? PRIMARY : WARNING) : WARNING);
+        addCompatibilityRow(compatibility, "VoBLE 蓝牙",
+                bluetooth ? "已授权" : "未授权（蓝牙直连不可用）",
+                bluetooth ? PRIMARY : WARNING);
+        addCompatibilityRow(compatibility, "前台服务",
+                "remoteMessaging（Agent/VoWLAN）· connectedDevice（VoBLE）", PRIMARY);
+        compatibility.addView(description("Android 14 要求显式前台服务类型；"
+                + "VoBLE 的 connectedDevice 服务在蓝牙权限被撤销时不会带类型启动。"),
+                matchWithTop(7));
+
+        if (Android14Compatibility.needsFullScreenIntentAccess(
+                Build.VERSION.SDK_INT, fullScreen)) {
+            TextView fullScreenAction = secondaryButton("打开全屏来电权限");
+            fullScreenAction.setOnClickListener(ignored -> openFullScreenIntentAccess());
+            compatibility.addView(fullScreenAction, matchWithTop(10));
+        }
+        if (!dialerRoleHeld()) {
+            TextView roleAction = secondaryButton("设为默认电话应用");
+            roleAction.setOnClickListener(ignored -> requestDialerRole());
+            compatibility.addView(roleAction, matchWithTop(10));
+        }
+        if (!notifications || !sendSms || !receiveSms || !readSms) {
+            TextView permissions = secondaryButton("打开应用权限设置");
+            permissions.setOnClickListener(ignored -> openAppDetailsSettings());
+            compatibility.addView(permissions, matchWithTop(10));
+        }
+        return compatibility;
+    }
+
+    private void addCompatibilityRow(LinearLayout card, String title, String value, int color) {
+        card.addView(label(title + "：" + value, 13, color, Gravity.START), matchWithTop(6));
     }
 
     private String vowlanNetworkLine() {

@@ -1,5 +1,13 @@
 # AirSIM 全项目 Codex 部署辅助
 
+2026-12-02 Android 14 支持：Standalone／共享 Manifest 的 `remoteMessaging` 与
+`connectedDevice` 前台服务类型、全屏来电特殊访问降级、API 31+ `Notification.CallStyle`
+和设置页兼容性检查已接入；同一 APK 支持 Android 10–14，`targetSdk 35`。边界见
+`docs/android-14-support.md`。新增独立 `android/airsim-remote` 试验性远程客户端，输出
+`AirSIM.apk`，像 iPhone 端一样通过 VoWLAN 使用另一台 Android 主机的通话、短信和 PCM
+音频；当前仅本地 VoWLAN，不含 Relay／APNs 推送。本轮只提交源码与自动化验证，不安装、
+不发布、不部署 Relay；真机运营商通话、锁屏全屏、双卡短信和 OEM 双向音频仍待验收。
+
 2026-10-31 发布准备：Apps `v0.9.8.20`，Android `0.9.8.20 (125)`、iOS／Watch／Live Activity `0.9.8 (152)`，见 `docs/releases/0.9.8.20.md`。用户授权本轮提交推送 VoBLE、GitHub Release 与 TestFlight 上传；不部署 Worker、不发布 Linux Agent、不改变现有 Latest 标记。TestFlight 必须使用 production APNs，上传／处理／外测状态分开记录。以下版本和授权仅为历史记录，不能扩展未来任务权限。
 
 未发布试验性功能：NAS／软路由自建域名 TLS 直连见 `docs/self-hosted-tls-direct.md`。支持 HTTPS 域名首次配对，以及已配对设备主动添加 HTTPS／PCM TLS 路由；沿用 Android 私网网关和 HMAC／身份验证。首次配对使用临时 TLS 入口，不直接暴露安卓明文配对或 AVF 内部端口，不新增后台推送。修改时同步 iPhone 与 Watch 的可选 `pcm_tls` 字段，保留旧路由解码、设备绑定、关闭／删除清理及通话路径固定。

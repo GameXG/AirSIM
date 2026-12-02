@@ -4,9 +4,11 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.Person;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 
 public final class BridgeNotification {
     public static final String CHANNEL = "airsim_bridge_status";
@@ -122,18 +124,49 @@ public final class BridgeNotification {
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true);
+        PendingIntent answer = CallNotificationActionReceiver.pendingIntent(context, callId, "answer");
+        PendingIntent reject = CallNotificationActionReceiver.pendingIntent(context, callId, "reject");
+        PendingIntent end = CallNotificationActionReceiver.pendingIntent(context, callId, "end");
         if (incoming) {
-            builder.setPriority(Notification.PRIORITY_HIGH)
-                    .setFullScreenIntent(screen, true)
-                    .addAction(android.R.drawable.sym_action_call, "接听",
-                            CallNotificationActionReceiver.pendingIntent(context, callId, "answer"))
-                    .addAction(android.R.drawable.ic_menu_close_clear_cancel, "拒接",
-                            CallNotificationActionReceiver.pendingIntent(context, callId, "reject"));
+            builder.setPriority(Notification.PRIORITY_HIGH);
+            // Android 14 can withhold full-screen intent access even for a
+            // default dialer after the user changes the special app access.
+            // Keep the actionable heads-up notification instead of letting a
+            // missing grant suppress the call surface.
+            if (Android14Compatibility.canPresentFullScreenCall(
+                    Build.VERSION.SDK_INT, canUseFullScreenIntent(context))) {
+                builder.setFullScreenIntent(screen, true);
+            } else {
+                BridgeLog.info("incoming_full_screen_permission_missing");
+            }
+            if (Android14Compatibility.shouldUseCallStyle(Build.VERSION.SDK_INT)) {
+                builder.setStyle(Notification.CallStyle.forIncomingCall(
+                        callPerson(displayNumber), reject, answer));
+            } else {
+                builder.addAction(android.R.drawable.sym_action_call, "接听", answer)
+                        .addAction(android.R.drawable.ic_menu_close_clear_cancel, "拒接", reject);
+            }
+        } else if (Android14Compatibility.shouldUseCallStyle(Build.VERSION.SDK_INT)) {
+            builder.setStyle(Notification.CallStyle.forOngoingCall(callPerson(displayNumber), end));
         } else {
-            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "挂断",
-                    CallNotificationActionReceiver.pendingIntent(context, callId, "end"));
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "挂断", end);
         }
         context.getSystemService(NotificationManager.class).notify(callId, CALL_ID, builder.build());
+    }
+
+    private static Person callPerson(String displayNumber) {
+        return new Person.Builder()
+                .setName(displayNumber.isEmpty() ? "未知号码" : displayNumber)
+                .setImportant(true)
+                .build();
+    }
+
+    private static boolean canUseFullScreenIntent(Context context) {
+        if (!Android14Compatibility.requiresFullScreenIntentAccess(Build.VERSION.SDK_INT)) {
+            return true;
+        }
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        return manager != null && manager.canUseFullScreenIntent();
     }
 
     public static void clearCall(Context context, String callId) {

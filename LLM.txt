@@ -1,6 +1,17 @@
 AIRSIM PROJECT CONTEXT
 ======================
 
+2026-12-02 Android 14 support: the Standalone/shared manifests declare remoteMessaging and
+connectedDevice foreground-service types; full-screen incoming calls fall back to an
+actionable heads-up notification when Android 14 withholds the special access; API 31+
+uses Notification.CallStyle; Settings shows an Android 14 compatibility card. One APK
+supports Android 10–14 with targetSdk 35. Details: docs/android-14-support.md. A separate
+experimental android/airsim-remote client builds AirSIM.apk and behaves like the iPhone
+client over VoWLAN against another Android host (calls, SMS, PCM audio). It is local-VoWLAN
+only today, with no Relay/APNs push. This source change was not installed, released, or
+deployed; operator calls, lock-screen full screen, dual-SIM SMS, and OEM two-way audio still
+need physical acceptance.
+
 2026-10-31 release preparation: Apps v0.9.8.20, Android 0.9.8.20 (125), iOS/Watch/Live Activity 0.9.8 (152). See docs/releases/0.9.8.20.md. This turn authorizes committing/pushing VoBLE, GitHub Release and TestFlight upload, not Worker deployment or Linux Agent release. Preserve the existing Latest marker. Use production APNs for TestFlight; upload, processing, beta review and tester availability are separate. Historical authorization below does not authorize future operations.
 
 2026-10-19 release preparation: Apps v0.9.8.1, Android0.9.8.1(95), iOS/Watch/Live Activity0.9.8(95). See docs/releases/0.9.8.1.md. User authorizes commit/push, app Release and Xcode TestFlight upload in this turn; no Relay deployment, workflow or Linux Agent publication. Keep Linux Agentv0.4.6 Latest. Upload/processing/review/tester availability are separate. Historical candidate records below remain for traceability.

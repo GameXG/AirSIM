@@ -34,6 +34,12 @@ assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
 assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
   'listener.onFailed("密钥已保存，但直连网关未就绪，尚未完成手动配对。"' \
   'missing direct gateway must not report complete pairing success on Android'
+assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
+  'airsim_remote_client' \
+  'remote Android clients must be distinguishable from iPhone/Relay registration'
+assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
+  'pairing_remote_client_saved' \
+  'remote Android pairing must not replace the existing host registration'
 
 assert_contains "$ROOT/AndroidManifest.xml" \
   'android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING' \
@@ -74,6 +80,27 @@ assert_contains "$ROOT/AndroidManifest.xml" 'android.permission.READ_SMS' \
   'optional inbox fallback permission is missing'
 assert_contains "$ROOT/AndroidManifest.xml" 'android:name=".IncomingSMSReceiver"' \
   'carrier SMS receiver is missing'
+assert_contains "$ROOT/AndroidManifest.xml" 'android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING' \
+  'Android 14 remoteMessaging foreground-service permission is missing'
+assert_contains "$ROOT/AndroidManifest.xml" 'android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE' \
+  'Android 14 connectedDevice foreground-service permission is missing'
+assert_contains "$ROOT/AndroidManifest.xml" 'android:foregroundServiceType="remoteMessaging"' \
+  'Android 14 remoteMessaging service type is missing'
+assert_contains "$ROOT/AndroidManifest.xml" 'android:foregroundServiceType="connectedDevice"' \
+  'Android 14 connectedDevice service type is missing'
+assert_contains "$ROOT/AndroidManifest.xml" 'android:permission="android.permission.BIND_INCALL_SERVICE"' \
+  'the default-dialer InCallService binding permission is missing'
+assert_contains "$ROOT/AndroidManifest.xml" 'android:permission="android.permission.BROADCAST_SMS"' \
+  'the SMS_RECEIVED receiver must remain protected by BROADCAST_SMS'
+assert_contains "$ROOT/src/com/airsim/phonecontrol/BridgeNotification.java" \
+  'canUseFullScreenIntent(context)' \
+  'Android 14 full-screen intent access is not checked before presentation'
+assert_contains "$ROOT/src/com/airsim/phonecontrol/BridgeNotification.java" \
+  'Notification.CallStyle' \
+  'call notifications must use the API 31+ CallStyle surface'
+assert_contains "$ROOT/src/com/airsim/phonecontrol/MainActivity.java" \
+  'ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT' \
+  'the Android 14 full-screen intent settings entry is missing'
 assert_contains "$ROOT/src/com/airsim/phonecontrol/StandaloneAgentGateway.java" \
   'smsStore.localMessages().toString()' 'standalone SMS inbox is not exposed to iPhone'
 assert_contains "$ROOT/src/com/airsim/phonecontrol/AgentClient.java" \
@@ -211,6 +238,7 @@ assert_contains "$ROOT/src/com/airsim/phonecontrol/FeedbackUploader.java" \
   "$ROOT"/src/com/airsim/phonecontrol/CrashReportStore.java \
   "$ROOT"/src/com/airsim/phonecontrol/CrashReportSharePayload.java \
   "$ROOT"/src/com/airsim/phonecontrol/AgentCommand.java \
+  "$ROOT"/src/com/airsim/phonecontrol/Android14Compatibility.java \
   "$ROOT"/src/com/airsim/phonecontrol/CallRepository.java \
   "$ROOT"/src/com/airsim/phonecontrol/DefaultCallAccount.java \
   "$ROOT"/src/com/airsim/phonecontrol/CloudCallTarget.java \

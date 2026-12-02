@@ -38,6 +38,8 @@ https://t.me/+TRDazm-qnXlhNGRl
 
 - **跨设备电话**：在 iPhone 或 Apple Watch 上拨号、接听、拒接、挂断、静音并发送 DTMF，由 Android 手机完成运营商通话。
 - **Android 全屏来电**：无论“远端静默”还是“本机显示”，直接呼 Android 号码都会拉起全屏来电页和最高优先级通知，显示号码、接听、拒接与挂断；模式选择点击即保存。
+- **Android 14 兼容**：同一 APK 支持 Android 10–14，声明 `remoteMessaging`／`connectedDevice` 前台服务类型；全屏来电权限被系统关闭时保留接听／拒接横幅，设置页提供权限检查。见 [Android 14 支持与验收边界](docs/android-14-support.md)。
+- **Android 远程客户端（试验性）**：独立 `AirSIM.apk` 模仿 iPhone 端，通过 VoWLAN 控制另一台 Android 主机拨号、接听、双向音频和收发短信；不承载 SIM，不使用云端 Relay，配对时只新增 VoWLAN 凭据、不覆盖主机的 iPhone／Relay 注册。见 [Android 远程客户端](android/airsim-remote/README.md)。
 - **跨设备短信**：同步短信状态、发送短信并通过 APNs 通知 Apple 客户端；本地模式可通过 VoBLE 控制通道发送。
 - **小米短信辅助**：MIUI 非默认短信 App 无法读取完整 inbox 时，使用无障碍辅助确认“是否发送短信”，并可选择只转发 `com.android.mms` 新短信通知来回信；不要求默认短信角色，也不能绕过系统签名限制。
 - **VoBLE 蓝牙直连**：独立于 Wi-Fi、Relay、PushKit 的连接模式，通过认证 BLE GATT 承载电话控制与双向音频；控制消息支持分片，选中会话断线后按 1/2/4/8/16 秒退避自动重连。
@@ -83,7 +85,8 @@ VoBLE 是与 VoWLAN、云端 Relay 并列的模式选项，不是现有 Wi-Fi �
 
 | 目录 | 组件 | 主要职责 |
 | --- | --- | --- |
-| [`android-standalone`](android-standalone/README.md) | Android Standalone APK | 推荐入口；把 Agent、Telecom、短信、VoWLAN、Relay 和媒体编排合并为单一 APK |
+| [`android-standalone`](android-standalone/README.md) | Android Standalone APK | 推荐主机入口；把 Agent、Telecom、短信、VoWLAN、Relay 和媒体编排合并为单一 APK |
+| [`android/airsim-remote`](android/airsim-remote/README.md) | Android 远程客户端 | 试验性 `AirSIM.apk`，像 iPhone 一样通过 VoWLAN 使用另一台 Android 主机的通话与短信 |
 | [`android/phone-control-app`](android/phone-control-app/README.md) | Android 控制 App | 默认电话角色、Android Telecom、配对、短信、VoWLAN 与守护服务 |
 | [`android/phone-audio-bridge`](android/phone-audio-bridge/README.md) | 三星通话音频桥 | 通过 Shizuku 提供双向 PCM，并限制在 AVF 私网接口 |
 | [`module/module-agent`](module/module-agent/README.md) | Android AVF Agent | 控制 API、设备状态、Relay 心跳、命令与媒体编排 |
@@ -132,6 +135,15 @@ VoBLE 是与 VoWLAN、云端 Relay 并列的模式选项，不是现有 Wi-Fi �
 ```
 
 安装 APK 后，将 AirSIM Standalone 设为默认电话 App，启动 Shizuku 并向 AirSIM 授权。小米 HyperOS 无法显示系统角色选择页时，App 会在 Shizuku 授权后自动设置。完整步骤见 [Android Standalone 文档](android-standalone/README.md)。
+
+### 2.1 可选：构建 Android 远程客户端
+
+```sh
+./android/airsim-remote/test.sh
+./android/airsim-remote/build.sh
+```
+
+输出 `android/airsim-remote/build/android/AirSIM.apk`。该客户端不承载 SIM，需在另一台 Android 主机完成配对后使用；目前仅支持本地 VoWLAN，不包含 Relay／APNs 后台推送。详见 [Android 远程客户端](android/airsim-remote/README.md)。
 
 ### 3. 可选：安装旧 Android AVF Agent
 
@@ -209,7 +221,9 @@ AirSIM 不附带原作者的 Apple Developer Team、App ID、证书或 provision
 
 | 文档 | 适用场景 |
 | --- | --- |
-| [Android Standalone APK](android-standalone/README.md) | 推荐安装、构建、签名、HyperOS 权限、迁移与真机验收 |
+| [Android Standalone APK](android-standalone/README.md) | 推荐主机安装、构建、签名、HyperOS 权限、迁移与真机验收 |
+| [Android 远程客户端](android/airsim-remote/README.md) | 独立 `AirSIM.apk`：VoWLAN 配对、远程通话／短信与音频 |
+| [Android 14 支持](docs/android-14-support.md) | Android 14 前台服务、全屏来电、配对／通话／短信权限与验收边界 |
 | [旧 Android 控制 App](android/phone-control-app/README.md) | AVF 兼容模式、默认电话角色、配对与厂商兼容性 |
 | [三星通话音频桥](android/phone-audio-bridge/README.md) | Shizuku 音频桥构建、运行和 PCM 边界 |
 | [Android AVF Agent](module/module-agent/README.md) | Agent 配置、API、安全与启动探针 |

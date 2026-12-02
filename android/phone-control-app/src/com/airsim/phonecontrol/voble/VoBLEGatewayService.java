@@ -177,11 +177,21 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 .setGroup(com.airsim.phonecontrol.BridgeNotification.GROUP)
                 .setOnlyAlertOnce(true)
                 .setOngoing(true).build();
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION_ID, notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (RuntimeException error) {
+            // Android 14 checks connectedDevice FGS prerequisites (including
+            // BLUETOOTH_CONNECT) at startForeground time. A permission revoked
+            // after the start request must not crash the process; the UI can
+            // start the service again after the user grants Bluetooth access.
+            BridgeLog.error("voble_foreground_start_failed", error);
+            stopSelf();
+            return;
         }
         VoBLECredentialStore credentials = VoBLECredentialStore.androidPrivatePreferences(this);
         pairingManager = new VoBLEPairingManager(credentials);

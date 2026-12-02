@@ -52,9 +52,21 @@ Android AirSIM「设置 → 默认通话卡」支持选择已启用的 SIM/eSIM�
 
 读取可选卡需要现有的电话状态权限，号码展示权限为可选。每次拨号使用系统提供的 `PhoneAccountHandle` 并重新检查其是否仍启用；指定卡不可用时返回明确错误，不静默切换其他卡。系统紧急呼叫路由不受此选项保证。
 
+## Android 14 支持
+
+共享 Manifest 使用 `minSdk 29`、`targetSdk 35`。Android 14（API 34）要求前台服务显式
+声明类型，因此 Agent／VoWLAN 使用 `remoteMessaging`，VoBLE 使用 `connectedDevice`
+并在启动前检查 `BLUETOOTH_CONNECT`／`BLUETOOTH_ADVERTISE`。全屏来电使用用户可控的
+特殊访问：未授权时降级为可接听／拒接的横幅，设置页提供授权入口和兼容性检查卡片。
+API 31+ 通话通知使用系统 `Notification.CallStyle`。
+
+配对（VoWLAN／手动 IP／VoBLE）、Telecom 通话和短信路径与旧系统共用，不因 Android 14
+降低 `targetSdk` 或绕过权限。实现细节、验证命令和真机验收清单见
+[Android 14 支持与验收边界](../../docs/android-14-support.md)。
+
 ## 运行要求
 
-- 三星 Android 测试手机，目标 SDK 35。
+- 三星 Android 测试手机；同一 APK 支持 Android 10–14，目标 SDK 35。
 - 用户将 AirSIM 设置为默认电话 App。
 - 用户确认 AirSIM 已获得「发送短信」权限，并在双 SIM 设备上指定默认短信 SIM；不同 Android 系统可能随电话角色授予该权限，也可能要求单独授权。
 - 官方 Shizuku 管理器已启动，并向 AirSIM 授权。

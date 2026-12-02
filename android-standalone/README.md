@@ -46,6 +46,24 @@ AirSIM Android Standalone 是推荐的 Android 端部署方式：它把原本运
 
 Standalone 复用 [`android/phone-control-app`](../android/phone-control-app/README.md) 的 Telecom、短信、VoWLAN、配对与 Shizuku 管理代码，以及 [`android/phone-audio-bridge`](../android/phone-audio-bridge/README.md) 的通话 PCM 桥。独立 Manifest 使用包名 `com.airsim.phonecontrol.standalone`，因此可与旧 AVF 版并存安装；但同一时间只能有一个 App 持有默认电话角色和 Shizuku PCM 会话。
 
+## Android 14 支持
+
+Standalone 使用 `minSdk 29`、`targetSdk 35`，同一 APK 覆盖 Android 10–14。Android 14
+（API 34）相关处理包括：
+
+- `StandaloneAgentService`／`VoWLANGatewayService` 使用 `remoteMessaging`，
+  `VoBLEGatewayService` 使用 `connectedDevice` 前台服务类型，并在启动前检查蓝牙权限；
+- 全屏来电权限未获系统特殊访问授权时，降级为带接听／拒接动作的横幅，不再静默丢失来电；
+- API 31+ 使用系统 `Notification.CallStyle`，Android 14 继续显示通话通知操作；
+- 设置页新增「Android 14 兼容与权限」卡片，逐项检查默认电话角色、电话、短信、通知、
+  蓝牙和全屏来电权限；
+- 运行时广播使用 `RECEIVER_NOT_EXPORTED`，Manifest 的 `SMS_RECEIVED` 继续由
+  `BROADCAST_SMS` 保护。
+
+完整行为变更、验证命令和真机验收清单见
+[Android 14 支持与验收边界](../docs/android-14-support.md)。自动化通过不等于运营商通话、
+锁屏全屏、双卡短信或 OEM 双向音频已验收。
+
 ## 内置能力
 
 - Relay 设备注册、30 秒心跳、WebSocket 云端命令与 HTTP 补漏；
@@ -187,7 +205,7 @@ VoBLE 拨号时，iPhone 创建的临时 `call_id` 与 Android Telecom 随后发
 
 iOS 被用户强制退出后不保证后台 BLE 来电唤醒；重新打开 AirSIM 后会恢复扫描。Apple Watch 由 iPhone 的 CallKit/WatchConnectivity 镜像来电与控制状态，不直接连接 Android BLE，音频能否切到手表取决于 iPhone/watchOS 的系统路由。
 
-锁屏来电使用独立的高优先级「AirSIM 来电」通知渠道；Android 14 及以上若系统关闭了该 App 的全屏来电权限，可能只显示可操作的横幅通知。此权限由系统/用户控制，App 不能绕过。请在目标设备上分别实测锁屏接听、拒接、挂断以及 iPhone 端音频路径。
+锁屏来电使用独立的高优先级「AirSIM 来电」通知渠道；Android 14 及以上若系统关闭了该 App 的全屏来电权限，可能只显示可操作的横幅通知。设置页的「Android 14 兼容与权限」卡片会显示实际状态并提供系统授权入口；此权限由系统/用户控制，App 不能绕过。请在目标设备上分别实测锁屏接听、拒接、挂断以及 iPhone 端音频路径，详见 [Android 14 支持与验收边界](../docs/android-14-support.md)。
 
 ### 闪退报告
 

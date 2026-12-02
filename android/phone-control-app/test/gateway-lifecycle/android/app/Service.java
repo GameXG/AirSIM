@@ -17,4 +17,5 @@ public class Service extends android.content.Context {
     public android.os.IBinder onBind(android.content.Intent intent) { return null; }
     public void startForeground(int id, Notification notification) {}
     public void startForeground(int id, Notification notification, int type) {}
+    public void stopSelf() {}
 }

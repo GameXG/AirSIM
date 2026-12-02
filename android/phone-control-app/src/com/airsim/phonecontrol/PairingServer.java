@@ -150,10 +150,20 @@ public final class PairingServer implements Closeable {
             registration.put("android_model", android.os.Build.MODEL);
             registration.put("android_phone_number", AndroidAgentIdentity.phoneNumber(context));
             registration.put("android_agent_kind", RuntimeMode.isStandalone(context) ? "standalone" : "avf");
-            // VoWLAN HMAC 密钥只属于 Android 热点网关。Linux Agent 的 Push
-            // 注册结构使用严格 JSON 解码，且无须接触该密钥，因此转发前必须移除。
-            registration.remove("vowlan_secret");
-            String agentResponse = new AgentClient(context).registerPairing(registration.toString());
+            // A remote Android client is only adding a VoWLAN credential. It
+            // must not replace the host's existing iPhone/Relay registration.
+            boolean remoteClient = registration.optBoolean("airsim_remote_client", false);
+            String agentResponse;
+            if (remoteClient) {
+                agentResponse = new JSONObject().put("configured", true)
+                        .put("remote_client", true).toString();
+                BridgeLog.info("pairing_remote_client_saved");
+            } else {
+                // VoWLAN HMAC 密钥只属于 Android 热点网关。Linux Agent 的 Push
+                // 注册结构使用严格 JSON 解码，且无须接触该密钥，因此转发前必须移除。
+                registration.remove("vowlan_secret");
+                agentResponse = new AgentClient(context).registerPairing(registration.toString());
+            }
             JSONObject response = new JSONObject(agentResponse)
                     .put("agent_id", AndroidAgentIdentity.agentID(context));
             VoWLANPairingStore.saveEncoded(context, vowlanSecret);

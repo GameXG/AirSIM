@@ -39,7 +39,7 @@ https://t.me/+TRDazm-qnXlhNGRl
 - **跨设备电话**：在 iPhone 或 Apple Watch 上拨号、接听、拒接、挂断、静音并发送 DTMF，由 Android 手机完成运营商通话。
 - **Android 全屏来电**：无论“远端静默”还是“本机显示”，直接呼 Android 号码都会拉起全屏来电页和最高优先级通知，显示号码、接听、拒接与挂断；模式选择点击即保存。
 - **Android 14 兼容**：同一 APK 支持 Android 10–14，声明 `remoteMessaging`／`connectedDevice` 前台服务类型；全屏来电权限被系统关闭时保留接听／拒接横幅，设置页提供权限检查。见 [Android 14 支持与验收边界](docs/android-14-support.md)。
-- **Android 远程客户端（试验性）**：独立 `AirSIM.apk` 模仿 iPhone 端，通过 VoWLAN 控制另一台 Android 主机拨号、接听、双向音频和收发短信；不承载 SIM，不使用云端 Relay，配对时只新增 VoWLAN 凭据、不覆盖主机的 iPhone／Relay 注册。见 [Android 远程客户端](android/airsim-remote/README.md)。
+- **Android 远程客户端（试验性）**：独立 `AirSIM.apk` 模仿 iPhone 端，通过 VoWLAN 或自建／Cloudflare Relay 控制另一台 Android 主机拨号、接听、双向音频和收发短信；支持自动／仅局域网／仅 Relay 切换。配对只新增凭据，不覆盖主机的 iPhone／Relay 注册。见 [Android 远程客户端](android/airsim-remote/README.md)。
 - **跨设备短信**：同步短信状态、发送短信并通过 APNs 通知 Apple 客户端；本地模式可通过 VoBLE 控制通道发送。
 - **小米短信辅助**：MIUI 非默认短信 App 无法读取完整 inbox 时，使用无障碍辅助确认“是否发送短信”，并可选择只转发 `com.android.mms` 新短信通知来回信；不要求默认短信角色，也不能绕过系统签名限制。
 - **VoBLE 蓝牙直连**：独立于 Wi-Fi、Relay、PushKit 的连接模式，通过认证 BLE GATT 承载电话控制与双向音频；控制消息支持分片，选中会话断线后按 1/2/4/8/16 秒退避自动重连。
@@ -143,7 +143,7 @@ VoBLE 是与 VoWLAN、云端 Relay 并列的模式选项，不是现有 Wi-Fi �
 ./android/airsim-remote/build.sh
 ```
 
-输出 `android/airsim-remote/build/android/AirSIM.apk`。该客户端不承载 SIM，需在另一台 Android 主机完成配对后使用；目前仅支持本地 VoWLAN，不包含 Relay／APNs 后台推送。详见 [Android 远程客户端](android/airsim-remote/README.md)。
+输出 `android/airsim-remote/build/android/AirSIM.apk`。该客户端不承载 SIM，需在另一台 Android 主机完成配对后使用；支持 VoWLAN 与主机已配置的自建／Cloudflare Relay 切换，Relay 事件队列需要同步部署新版 Worker。详见 [Android 远程客户端](android/airsim-remote/README.md)。
 
 ### 3. 可选：安装旧 Android AVF Agent
 

@@ -5,8 +5,9 @@
 使用 `Notification.CallStyle`，设置页显示 Android 14 兼容检查。同一 APK 支持
 Android 10–14、`targetSdk 35`；实现与验收边界见 `docs/android-14-support.md`。新增独立
 `android/airsim-remote` 试验性远程客户端，输出 `AirSIM.apk`，像 iPhone 端一样通过
-VoWLAN 使用另一台 Android 主机的通话、短信和 PCM 音频；当前仅本地 VoWLAN，不含
-Relay／APNs 推送。本轮只提交源码和自动化验证，不安装、不发布、不部署 Relay；真机通话、
+VoWLAN／自建 Relay 使用另一台 Android 主机的通话、短信和 PCM 音频，支持自动、仅局域网、
+仅 Relay 切换；Relay 复用主机云端身份，需要新版 Worker 的 `/v1/client/events` 队列，
+Android 不使用 APNs。本轮只提交源码和自动化验证，不安装、不发布、不部署 Relay；真机通话、
 锁屏全屏、双卡短信和 OEM 双向音频仍待验收。
 
 2026-10-31 发布准备：Apps `v0.9.8.20`，Android `0.9.8.20 (125)`、Apple `0.9.8 (152)`，见 `docs/releases/0.9.8.20.md`。本轮授权提交推送 VoBLE、GitHub Release 与 TestFlight 上传；不部署 Worker、不发布 Linux Agent、不改变现有 Latest 标记。TestFlight 使用 production APNs，上传／处理／外测可用分别核实。下文旧候选与授权仅为历史记录。

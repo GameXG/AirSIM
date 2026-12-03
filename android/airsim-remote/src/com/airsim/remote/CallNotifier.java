@@ -84,27 +84,27 @@ public final class CallNotifier {
                                     RemoteState.ActiveCall call) {
         if (host == null || call == null) return;
         ensureChannels(context);
-        Intent screen = new Intent(context, CallActivity.class)
+        Intent screen = relayExtras(new Intent(context, CallActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 .putExtra(CallActivity.EXTRA_HOST_ID, host.agentId)
                 .putExtra(CallActivity.EXTRA_CALL_ID, call.id)
-                .putExtra(CallActivity.EXTRA_NUMBER, call.number);
+                .putExtra(CallActivity.EXTRA_NUMBER, call.number), call);
         PendingIntent content = PendingIntent.getActivity(context,
                 requestCode(call.id, 1), screen,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Intent answerIntent = new Intent(context, CallActivity.class)
+        Intent answerIntent = relayExtras(new Intent(context, CallActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 .putExtra(CallActivity.EXTRA_HOST_ID, host.agentId)
                 .putExtra(CallActivity.EXTRA_CALL_ID, call.id)
                 .putExtra(CallActivity.EXTRA_NUMBER, call.number)
-                .putExtra(CallActivity.EXTRA_ACTION, CallActivity.ACTION_ANSWER);
+                .putExtra(CallActivity.EXTRA_ACTION, CallActivity.ACTION_ANSWER), call);
         PendingIntent answer = PendingIntent.getActivity(context,
                 requestCode(call.id, 2), answerIntent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Intent rejectIntent = relayExtras(CallActionReceiver.intent(context, host.agentId, call.id,
+                CallActionReceiver.ACTION_REJECT), call);
         PendingIntent reject = PendingIntent.getBroadcast(context,
-                requestCode(call.id, 3),
-                CallActionReceiver.intent(context, host.agentId, call.id,
-                        CallActionReceiver.ACTION_REJECT),
+                requestCode(call.id, 3), rejectIntent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         String name = call.title();
         Notification.Builder builder = new Notification.Builder(context, CALL_CHANNEL)
@@ -131,6 +131,16 @@ public final class CallNotifier {
         manager(context).notify(callNotificationId(call.id), builder.build());
     }
 
+    private static Intent relayExtras(Intent intent, RemoteState.ActiveCall call) {
+        if (call == null || !call.relay) return intent;
+        return intent
+                .putExtra(CallActivity.EXTRA_RELAY_UUID, call.callUuid)
+                .putExtra(CallActivity.EXTRA_RELAY_GENERATION, call.generation)
+                .putExtra(CallActivity.EXTRA_RELAY_SECRET, call.callSecret)
+                .putExtra(CallActivity.EXTRA_RELAY_MEDIA_URL, call.mediaUrl)
+                .putExtra(CallActivity.EXTRA_RELAY_AGENT_ID, call.agentId);
+    }
+
     public static void clearIncoming(Context context, String callId) {
         if (callId == null || callId.isEmpty()) return;
         manager(context).cancel(callNotificationId(callId));
@@ -145,11 +155,11 @@ public final class CallNotifier {
     public static Notification audioNotification(Context context, RemoteHost host,
                                                  RemoteState.ActiveCall call) {
         ensureChannels(context);
-        Intent screen = new Intent(context, CallActivity.class)
+        Intent screen = relayExtras(new Intent(context, CallActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 .putExtra(CallActivity.EXTRA_HOST_ID, host.agentId)
                 .putExtra(CallActivity.EXTRA_CALL_ID, call == null ? "" : call.id)
-                .putExtra(CallActivity.EXTRA_NUMBER, call == null ? "" : call.number);
+                .putExtra(CallActivity.EXTRA_NUMBER, call == null ? "" : call.number), call);
         PendingIntent content = PendingIntent.getActivity(context, AUDIO_ID, screen,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         String text = call == null || call.number.isEmpty() ? "远程通话中" : call.number + " · 远程通话中";
@@ -165,8 +175,8 @@ public final class CallNotifier {
         if (call != null && Build.VERSION.SDK_INT >= 31) {
             Person person = new Person.Builder().setName(call.title()).setImportant(true).build();
             PendingIntent end = PendingIntent.getBroadcast(context, requestCode(call.id, 4),
-                    CallActionReceiver.intent(context, host.agentId, call.id,
-                            CallActionReceiver.ACTION_HANGUP),
+                    relayExtras(CallActionReceiver.intent(context, host.agentId, call.id,
+                            CallActionReceiver.ACTION_HANGUP), call),
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             builder.setStyle(Notification.CallStyle.forOngoingCall(person, end));
         }

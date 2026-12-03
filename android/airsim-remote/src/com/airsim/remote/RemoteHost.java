@@ -17,6 +17,10 @@ public final class RemoteHost {
     public int controlPort;
     public int pcmPort;
     public String secret;
+    public String relayUrl;
+    public String relayDeviceId;
+    public String relayDeviceSecret;
+    public String connectionMode = "auto";
     public long clockOffsetSeconds;
     public long lastSeen;
     public String lastError;
@@ -63,6 +67,20 @@ public final class RemoteHost {
                 && secretBytes().length == 32;
     }
 
+    public boolean hasRelay() {
+        return relayUrl != null && relayUrl.startsWith("https://")
+                && relayDeviceId != null && !relayDeviceId.isBlank()
+                && relayDeviceSecret != null && relayDeviceSecret.length() >= 16;
+    }
+
+    public boolean relayPreferred() {
+        return "relay".equals(connectionMode);
+    }
+
+    public boolean lanPreferred() {
+        return "lan".equals(connectionMode);
+    }
+
     public JSONObject toJson() throws Exception {
         return new JSONObject()
                 .put("agent_id", agentId)
@@ -74,6 +92,10 @@ public final class RemoteHost {
                 .put("control_port", controlPort)
                 .put("pcm_port", pcmPort)
                 .put("secret", secret)
+                .put("relay_url", relayUrl == null ? "" : relayUrl)
+                .put("relay_device_id", relayDeviceId == null ? "" : relayDeviceId)
+                .put("relay_device_secret", relayDeviceSecret == null ? "" : relayDeviceSecret)
+                .put("connection_mode", connectionMode == null ? "auto" : connectionMode)
                 .put("clock_offset_s", clockOffsetSeconds)
                 .put("last_seen", lastSeen)
                 .put("last_error", lastError == null ? "" : lastError);
@@ -87,6 +109,10 @@ public final class RemoteHost {
         result.manufacturer = value.optString("manufacturer", "");
         result.model = value.optString("model", "");
         result.phoneNumber = value.optString("phone_number", "");
+        result.relayUrl = value.optString("relay_url", "");
+        result.relayDeviceId = value.optString("relay_device_id", "");
+        result.relayDeviceSecret = value.optString("relay_device_secret", "");
+        result.connectionMode = value.optString("connection_mode", "auto");
         result.clockOffsetSeconds = value.optLong("clock_offset_s", 0);
         result.lastSeen = value.optLong("last_seen", 0);
         result.lastError = value.optString("last_error", "");

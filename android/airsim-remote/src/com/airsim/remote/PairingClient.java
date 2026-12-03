@@ -123,6 +123,18 @@ public final class PairingClient {
             throw new IOException("直连网关身份证明无效");
         }
         RemoteHost paired = new RemoteHost(agentId, host, controlPort, pcmPort, secret);
+        JSONObject relay = body.optJSONObject("relay");
+        if (relay != null) {
+            String relayURL = relay.optString("url", "").trim();
+            String relayDeviceID = relay.optString("device_id", "").trim();
+            String relayDeviceSecret = relay.optString("device_secret", "");
+            if (relayURL.startsWith("https://") && !relayDeviceID.isEmpty()
+                    && relayDeviceSecret.length() >= 16) {
+                paired.relayUrl = relayURL;
+                paired.relayDeviceId = relayDeviceID;
+                paired.relayDeviceSecret = relayDeviceSecret;
+            }
+        }
         long now = System.currentTimeMillis();
         paired.clockOffsetSeconds = (info.serverTimeMillis - now) / 1000L;
         paired.lastSeen = now;

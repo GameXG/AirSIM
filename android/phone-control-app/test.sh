@@ -40,6 +40,12 @@ assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
 assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
   'pairing_remote_client_saved' \
   'remote Android pairing must not replace the existing host registration'
+assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
+  'pairing_remote_client_relay_shared' \
+  'remote Android pairing must share the existing self-hosted Relay identity'
+assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
+  'response.put("relay"' \
+  'the encrypted pairing response must carry optional Relay credentials'
 
 assert_contains "$ROOT/AndroidManifest.xml" \
   'android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING' \

@@ -47,6 +47,8 @@
 - `POST /v1/events/call`、`/call-owner`、`/call-state`、`/sms`：来电、通话状态和短信事件。
 - `POST /v1/events/heartbeat`、`/v1/devices/status`：Agent 心跳和设备状态。
 - `/v1/commands/*`、`/v1/calls/:uuid/actions*`：设备命令与通话动作。
+- `POST /v1/client/events`：Android 远程客户端事件队列；来电、短信和通话状态在发送
+  iPhone APNs 的同时写入，按设备身份认证和游标拉取。
 - `/v1/calls/:uuid/connect`、`/v1/devices/:deviceID/commands/connect`：已认证 WebSocket。
 - `GET /healthz`、`GET /dashboard`：健康检查和运维界面。
 

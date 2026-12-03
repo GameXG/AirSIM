@@ -71,6 +71,20 @@ public final class RemoteConnectionService extends Service {
                 sleep(2_000);
                 continue;
             }
+            if (host.relayPreferred()) {
+                if (!host.hasRelay()) {
+                    RemoteState.setOffline("Relay 尚未配置");
+                    updateStatus("AirSIM Relay 未配置", "主机没有可共享的云端凭据");
+                    sleep(3_000);
+                    continue;
+                }
+                try {
+                    relayLoop(host);
+                } catch (Exception error) {
+                    relayFailure(host, error);
+                }
+                continue;
+            }
             RemoteState.setConnecting("正在连接 " + host.displayName());
             updateStatus("AirSIM 正在连接", host.displayName());
             AirSIMApi api;
@@ -145,8 +159,93 @@ public final class RemoteConnectionService extends Service {
                     CallNotifier.clearIncoming(this, notifiedCallId);
                     notifiedCallId = "";
                 }
+                if (host.hasRelay() && !host.lanPreferred() && RemoteState.active == null) {
+                    try {
+                        relayLoop(host);
+                    } catch (Exception relayError) {
+                        relayFailure(host, relayError);
+                    }
+                    continue;
+                }
                 sleep(3_000);
             }
+        }
+    }
+
+    private void relayFailure(RemoteHost host, Exception error) {
+        String message = error.getMessage();
+        if (message == null || message.isBlank()) message = error.getClass().getSimpleName();
+        hosts.markError(host.agentId, message);
+        RemoteState.setOffline(message);
+        updateStatus("AirSIM Relay 中断", message);
+        sleep(3_000);
+    }
+
+    private void relayLoop(RemoteHost host) throws Exception {
+        RelayApi relay = new RelayApi(host);
+        long cursor = 0;
+        RemoteState.setRelayOnline(host, "Relay 在线");
+        updateStatus("AirSIM Relay 已连接", host.displayName() + " · 公网中继");
+        while (running && host.agentId.equals(hosts.activeId())) {
+            RelayApi.EventBatch batch = relay.events(cursor);
+            cursor = batch.cursor;
+            if (batch.events.isEmpty()) {
+                sleep(800);
+                continue;
+            }
+            for (JSONObject event : batch.events) {
+                if (!running) return;
+                handleRelayEvent(host, relay, event);
+            }
+        }
+    }
+
+    private void handleRelayEvent(RemoteHost host, RelayApi relay, JSONObject event) {
+        String type = event.optString("event", "");
+        if ("incoming_call".equals(type)) {
+            long expires = parseInstant(event.optString("expires_at", ""));
+            if (expires > 0 && expires < System.currentTimeMillis() - 5_000) return;
+            RelayApi.RelayCall call = relay.fromIncomingEvent(event);
+            if (call.callUuid.isEmpty()) return;
+            RemoteState.publishRelayIncoming(call, "ringing", false);
+            if (!call.callId.equals(notifiedCallId)) {
+                if (!notifiedCallId.isEmpty()) CallNotifier.clearIncoming(this, notifiedCallId);
+                CallNotifier.showIncoming(this, host, RemoteState.active);
+                notifiedCallId = call.callId;
+            }
+            updateStatus("AirSIM Relay 来电", call.number);
+        } else if ("call_state".equals(type)) {
+            String phase = event.optString("phase", "");
+            String uuid = event.optString("call_uuid", "").toLowerCase();
+            RemoteState.ActiveCall current = RemoteState.active;
+            if (current == null || !current.relay || !current.callUuid.equals(uuid)) return;
+            if ("ended".equals(phase) || "failed".equals(phase) || "ending".equals(phase)) {
+                CallHistoryStore history = new CallHistoryStore(this);
+                history.addEnded(current);
+                CallNotifier.clearIncoming(this, current.id);
+                if (current.id.equals(notifiedCallId)) notifiedCallId = "";
+                RemoteState.publishRelayState(uuid, "ended");
+                CallAudioService.stop(this);
+                updateStatus("AirSIM Relay 已连接", host.displayName() + " · 公网中继");
+            } else {
+                String state = "ringing".equals(phase) ? "ringing"
+                        : "active".equals(phase) ? "active"
+                        : "connecting".equals(phase) ? "dialing" : phase;
+                RemoteState.publishRelayState(uuid, state);
+                updateStatus("AirSIM Relay 通话", current.title());
+            }
+        } else if ("incoming_sms".equals(type)) {
+            JSONArray one = new JSONArray().put(event);
+            List<JSONObject> added = messages.mergeIncoming(one);
+            for (JSONObject message : added) CallNotifier.showMessage(this, host, message);
+        }
+    }
+
+    private static long parseInstant(String value) {
+        try {
+            return java.time.Instant.parse(value).toEpochMilli();
+        } catch (Exception ignored) {
+            return 0;
         }
     }
 

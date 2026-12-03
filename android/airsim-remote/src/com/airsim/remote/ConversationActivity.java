@@ -165,10 +165,13 @@ public final class ConversationActivity extends Activity {
         }
         send.setEnabled(false);
         send.setText("发送中…");
+        boolean relay = "relay".equals(RemoteState.transport)
+                || (host.hasRelay() && host.relayPreferred());
         new Thread(() -> {
             String error = "";
             try {
-                new AirSIMApi(host).sendSms(peer, body);
+                if (relay) new RelayApi(host).sendSms(host.agentId, peer, body);
+                else new AirSIMApi(host).sendSms(peer, body);
             } catch (Exception failure) {
                 error = failure.getMessage() == null ? "短信发送失败" : failure.getMessage();
             }

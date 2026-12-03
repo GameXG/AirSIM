@@ -1,6 +1,6 @@
 # AirSIM Android 远程客户端
 
-`android/airsim-remote` 是一个独立的 Android APK：它模仿 iPhone 端的角色，**不承载 SIM、不使用本机 Telecom，也不读取本机短信**，而是通过 VoWLAN 控制另一台已配对的 Android AirSIM 主机，完成拨号、来电接听／拒接／挂断、DTMF、双向音频和短信收发。
+`android/airsim-remote` 是一个独立的 Android APK：它模仿 iPhone 端的角色，**不承载 SIM、不使用本机 Telecom，也不读取本机短信**，而是通过 VoWLAN 或自建／Cloudflare Relay 控制另一台已配对的 Android AirSIM 主机，完成拨号、来电接听／拒接／挂断、DTMF、双向音频和短信收发。
 
 输出文件固定为：
 
@@ -13,20 +13,32 @@ android/airsim-remote/build/android/AirSIM.apk
 ## 与主机端的关系
 
 ```text
+同一局域网：
 AirSIM Android 远程客户端（本 APK）
         │ 一次性 X25519/AES-GCM 配对
         │ HMAC-SHA256 签名控制
         │ PCM16LE 8 kHz 双向音频
         ▼
 Android AirSIM Standalone 主机（运营商 SIM）
+
+公网／不同网络：
+AirSIM Android 远程客户端
+        │ HTTPS 事件／命令
+        │ WSS PCM 与通话动作
+        ▼
+自建／Cloudflare Relay（复用主机已有云端身份）
+        ▼
+Android AirSIM Standalone 主机
         ├─ Android Telecom
         ├─ 系统短信
         └─ Shizuku 通话 PCM 桥
 ```
 
-主机端仍需使用 `android-standalone`，并完成默认电话角色、短信权限和 Shizuku PCM 桥配置。远程客户端只保存主机地址、控制／PCM 端口和配对密钥。
+主机端仍需使用 `android-standalone`，并完成默认电话角色、短信权限和 Shizuku PCM 桥配置。远程客户端保存主机地址、控制／PCM 端口、配对密钥，以及主机在加密配对响应中共享的 Relay 地址和设备身份。
 
-配对注册带有 `airsim_remote_client` 标记：主机只新增这份 VoWLAN 凭据，不会用本地模式改写已有的 iPhone／Relay 注册。这样同一台安卓主机可以继续向 iPhone 推送，同时允许专用安卓客户端在局域网内控制它。
+配对注册带有 `airsim_remote_client` 标记：主机只新增这份 VoWLAN 凭据，不会用本地模式改写已有的 iPhone／Relay 注册。主机如果已经配置自建 Relay 或 Cloudflare Relay，会在加密配对响应中共享同一个 `relay_url`／`device_id`／`device_secret`；客户端不需要单独注册设备，也不会替换 iPhone 的 APNs token。
+
+Relay 端需要新版 Worker：`POST /v1/client/events` 为 Android 客户端提供事件队列，主机来电／短信／通话状态在发送 iPhone APNs 的同时写入该队列。Cloudflare Worker 和 `self-hosted` 入口共用这套代码。
 
 ## 已实现
 
@@ -38,6 +50,8 @@ Android AirSIM Standalone 主机（运营商 SIM）
 - 8 kHz 单声道 PCM16 双向通话音频（麦克风由独立前台服务承载，锁屏后继续）；
 - 短信列表、会话、发送和未读提醒；
 - 前台轮询服务：应用退到后台后继续接收来电和短信；
+- **连接模式**：自动（局域网优先，失败回退 Relay）、仅局域网、仅 Relay；
+- **自建 Relay**：复用主机已配置的 `https://` Relay 身份，轮询事件队列、发送命令、通话动作和 WSS PCM；
 - Android 14 前台服务类型、通知权限、全屏来电特殊访问检查和 `Notification.CallStyle`。
 
 ## 构建
@@ -85,14 +99,17 @@ AIRSIM_ANDROID_KEY_PASSWORD='从 Secret Store 注入' \
 
 - 配对密钥仅保存在客户端私有 `SharedPreferences`；不写入日志、通知或 UI。
 - 控制请求使用时间戳、随机 nonce 和 HMAC-SHA256；时间偏移来自配对响应中的主机时钟。
-- PCM 只在内存和局域网 TCP 中传输，不落盘；日志不记录 PCM、号码、短信正文或密钥。
-- 不接受公网未加密地址；配对主机端仍会拒绝非私有网段。客户端使用明文 HTTP 仅限已配对的私有 VoWLAN，因此 Manifest 开启 cleartext；Relay／公网入口不在本客户端范围内。
+- PCM 只在内存和局域网 TCP／Relay WSS 中传输，不落盘；日志不记录 PCM、号码、短信正文或密钥。
+- 局域网控制使用已配对的私有 VoWLAN，因此 Manifest 开启 cleartext；Relay 必须是 HTTPS，客户端会校验服务器证书和主机名。
+- Relay 模式复用主机云端 `device_id`／`device_secret`，凭据在加密配对通道中传递并保存在客户端私有存储。它等价于受信任的已配对客户端，不等同于独立的多租户身份；泄露该客户端会暴露主机的云端命令权限。
 - 紧急呼叫始终由主机系统电话处理；本客户端不能替代紧急通信。
 
 ## 限制
 
-- **仅本地 VoWLAN**：当前未实现 Cloudflare Relay、APNs／FCM 或公网推送；主机和客户端必须网络可达。
-- **轮询而非推送**：后台来电依赖前台服务长期轮询；OEM 强停、系统省电限制或网络切换可能延迟或中断。
+- **Relay 依赖主机云端注册**：主机必须先完成自建／Cloudflare Relay 和 iPhone／云端注册；主机只有 local-only 配对时，客户端只能使用局域网。Relay 地址必须是可信 HTTPS，不支持关闭证书校验。
+- **Relay 事件队列需要新版 Worker**：当前源码新增 `/v1/client/events` 和 `call-event` 队列；旧 Worker 不识别该接口，客户端会显示 Relay 连接失败。Cloudflare 和 `self-hosted` 需部署同一版源码。
+- **轮询而非 APNs**：Android 客户端没有 APNs；即使使用 Relay，来电和短信仍依赖前台服务轮询事件队列。OEM 强停、系统省电限制或网络切换可能延迟或中断；没有 FCM 时不能承诺与 iOS 相同的后台唤醒。
+- **加密短信**：Relay 的端到端加密短信只有 iPhone 持有解密密钥；Android 远程客户端目前不接收这类短信，普通明文短信正常。
 - **非默认电话角色**：客户端不是系统拨号器；Android 14 的全屏来电权限需要用户手动授予，未授予时只显示可操作横幅。
 - **主机需要较新的配对分支**：`airsim_remote_client` 注册标记随本客户端引入。旧 Standalone 主机不认识该标记，会把本次配对当作 local-only 注册，可能覆盖主机原有的云端／iPhone 注册；请先更新主机 APK。新主机只新增 VoWLAN 凭据，不覆盖已有注册。
 - **短信队列是单读者语义**：客户端同步后会向主机确认短信；如果同一主机同时配对 iPhone 和本客户端，先确认的一端可能先消费队列。多客户端短信同步尚未设计。
@@ -103,6 +120,7 @@ AIRSIM_ANDROID_KEY_PASSWORD='从 Secret Store 注入' \
 
 ```sh
 ./android/airsim-remote/test.sh
+(cd push-relay-worker && npm test)
 ./git diff --check
 ```
 
@@ -117,6 +135,8 @@ JVM 集成测试会在本机启动一个最小 AirSIM 主机，覆盖：
 - 六位码 claim、端口签名验证；
 - HMAC 健康检查、状态、长轮询路径签名；
 - 拨号回执签名、短信读取和发送确认。
+
+Worker 测试额外覆盖 `/v1/client/events` 队列鉴权、游标、重复事件抑制、来电和短信事件入队。自动化和本地集成测试不能代替真实自建 Relay、运营商通话和 WSS 音频验收。
 
 PCM 握手和真实音频路由只能在 Android 真机验证。
 

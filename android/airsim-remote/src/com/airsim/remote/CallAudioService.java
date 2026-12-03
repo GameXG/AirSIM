@@ -16,6 +16,11 @@ import java.util.concurrent.Executors;
 public final class CallAudioService extends Service {
     public static final String EXTRA_HOST_ID = "host_id";
     public static final String EXTRA_CALL_ID = "call_id";
+    public static final String EXTRA_RELAY_CALL_UUID = "relay_call_uuid";
+    public static final String EXTRA_RELAY_GENERATION = "relay_generation";
+    public static final String EXTRA_RELAY_SECRET = "relay_call_secret";
+    public static final String EXTRA_RELAY_MEDIA_URL = "relay_media_url";
+    public static final String EXTRA_RELAY_AGENT_ID = "relay_agent_id";
     private static volatile CallAudioService instance;
     private static volatile String audioState = "未启动";
     private static volatile boolean muted;
@@ -34,6 +39,24 @@ public final class CallAudioService extends Service {
             context.startForegroundService(intent);
         } catch (RuntimeException error) {
             android.util.Log.w("AirSIMRemote", "audio service start deferred: "
+                    + error.getClass().getSimpleName());
+        }
+    }
+
+    public static void startRelay(Context context, String hostId, String callId,
+                                  RelayApi.RelayCall call) {
+        Intent intent = new Intent(context, CallAudioService.class)
+                .putExtra(EXTRA_HOST_ID, hostId)
+                .putExtra(EXTRA_CALL_ID, callId)
+                .putExtra(EXTRA_RELAY_CALL_UUID, call.callUuid)
+                .putExtra(EXTRA_RELAY_GENERATION, call.generation)
+                .putExtra(EXTRA_RELAY_SECRET, call.callSecret)
+                .putExtra(EXTRA_RELAY_MEDIA_URL, call.mediaUrl)
+                .putExtra(EXTRA_RELAY_AGENT_ID, call.agentId);
+        try {
+            context.startForegroundService(intent);
+        } catch (RuntimeException error) {
+            android.util.Log.w("AirSIMRemote", "relay audio service start deferred: "
                     + error.getClass().getSimpleName());
         }
     }
@@ -116,7 +139,26 @@ public final class CallAudioService extends Service {
         updateNotification(host, currentCallId);
         CallAudioSession previous = session;
         if (previous != null) previous.stop();
-        CallAudioSession created = new CallAudioSession(this, host, currentCallId,
+        String relayUuid = intent.getStringExtra(EXTRA_RELAY_CALL_UUID);
+        String relaySecret = intent.getStringExtra(EXTRA_RELAY_SECRET);
+        String relayMediaURL = intent.getStringExtra(EXTRA_RELAY_MEDIA_URL);
+        PcmLink link;
+        if (relayUuid != null && !relayUuid.isBlank()
+                && relaySecret != null && !relaySecret.isBlank()
+                && relayMediaURL != null && !relayMediaURL.isBlank()) {
+            RelayApi.RelayCall relayCall = new RelayApi.RelayCall();
+            relayCall.callId = currentCallId;
+            relayCall.callUuid = relayUuid;
+            relayCall.generation = Math.max(1,
+                    intent.getLongExtra(EXTRA_RELAY_GENERATION, 1));
+            relayCall.callSecret = relaySecret;
+            relayCall.mediaUrl = relayMediaURL;
+            relayCall.agentId = intent.getStringExtra(EXTRA_RELAY_AGENT_ID);
+            link = new RelayPcmLink(relayCall);
+        } else {
+            link = new LocalPcmLink(host);
+        }
+        CallAudioSession created = new CallAudioSession(this, link,
                 new CallAudioSession.Listener() {
                     @Override public void onState(String state) {
                         audioState = state;

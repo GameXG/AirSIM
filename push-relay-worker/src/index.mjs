@@ -136,7 +136,7 @@ async function routeRequest(request, env) {
     }
   }
   if (request.method === "GET" && url.pathname === "/healthz") {
-    return jsonResponse(200, { ok: true, service: "airsim-push-relay", version: "0.2.1", capabilities:{agent_command_routing:1,e2e_sms:1} });
+    return jsonResponse(200, { ok: true, service: "airsim-push-relay", version: "0.2.1", capabilities:{agent_command_routing:1,e2e_sms:1,android_client_events:1} });
   }
   const callConnect = url.pathname.match(/^\/v1\/calls\/([0-9a-f-]+)\/connect$/i);
   if (request.method === "GET" && callConnect) {
@@ -183,6 +183,9 @@ async function routeRequest(request, env) {
     if (url.pathname === "/v1/commands/enqueue") {
       return await enqueueDeviceCommand(request, env);
     }
+    if (url.pathname === "/v1/client/events") {
+      return await pollClientEvents(request, env);
+    }
     if (url.pathname === "/v1/commands/result") {
       return await readDeviceCommandResult(request, env);
     }
@@ -203,6 +206,42 @@ async function routeRequest(request, env) {
     console.error("relay request failed", safeError(error));
     return jsonResponse(500, { error: "relay internal error" });
   }
+}
+
+/**
+ * Android remote clients cannot receive APNs. Events are also copied into the
+ * per-device command Durable Object, where the paired client can poll them
+ * with the same device identity used for commands.
+ */
+async function enqueueClientEvent(env, deviceID, event) {
+  if (!env.COMMANDS || !nonEmpty(deviceID) || !event || typeof event !== "object") return false;
+  try {
+    const stub = env.COMMANDS.get(env.COMMANDS.idFromName(deviceID));
+    const response = await stub.fetch("https://commands.internal/client-events/enqueue", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(event),
+    });
+    return response.ok;
+  } catch (error) {
+    console.error("client event enqueue failed", safeError(error));
+    return false;
+  }
+}
+
+async function pollClientEvents(request, env) {
+  if (!env.COMMANDS) return jsonResponse(503, { error: "client event relay unavailable" });
+  const value = await readJSON(request);
+  const authenticated = await authenticate(value, env);
+  if (authenticated.response) return authenticated.response;
+  const after = Number.isSafeInteger(Number(value.after)) && Number(value.after) >= 0
+    ? Number(value.after) : 0;
+  const stub = env.COMMANDS.get(env.COMMANDS.idFromName(authenticated.device.device_id));
+  return stub.fetch("https://commands.internal/client-events/poll", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ after }),
+  });
 }
 
 async function connectDeviceCommands(request, env, deviceID) {
@@ -562,6 +601,17 @@ export class DeviceCommandSession {
       await this.flushPending(server);
       return new Response(null, { status: 101, webSocket: client });
     }
+    if (url.pathname === "/client-events/enqueue" && request.method === "POST") {
+      const event = await request.json();
+      const accepted = await this.enqueueClientEvent(event);
+      return jsonResponse(accepted ? 202 : 200, { accepted });
+    }
+    if (url.pathname === "/client-events/poll" && request.method === "POST") {
+      const value = await request.json();
+      const after = Number.isSafeInteger(Number(value?.after)) && Number(value.after) >= 0
+        ? Number(value.after) : 0;
+      return this.pollClientEvents(after);
+    }
     if (url.pathname === "/enqueue" && request.method === "POST") {
       const command = await request.json();
       command.target_agent_id = resolveTarget(command.target_agent_id,
@@ -673,6 +723,37 @@ export class DeviceCommandSession {
       return updated ? jsonResponse(202, { received: true }) : jsonResponse(404, { error: "command not found" });
     }
     return jsonResponse(404, { error: "not found" });
+  }
+
+  async enqueueClientEvent(event) {
+    if (!event || typeof event !== "object") return false;
+    const sequence = Number(await this.storage.get("client-event-seq") || 0) + 1;
+    const key = `client-event:${String(sequence).padStart(12, "0")}`;
+    const eventKey = nonEmpty(event.event_key) ? String(event.event_key).slice(0, 256) : "";
+    if (eventKey && await this.storage.get(`client-event-key:${eventKey}`)) return false;
+    const record = {
+      ...event,
+      cursor: sequence,
+      received_at: new Date().toISOString(),
+    };
+    await this.storage.put(key, record);
+    await this.storage.put("client-event-seq", sequence);
+    if (eventKey) await this.storage.put(`client-event-key:${eventKey}`, "1");
+    const records = await this.storage.list({ prefix: "client-event:" });
+    const ordered = [...records.entries()].sort(([left], [right]) => left.localeCompare(right));
+    for (const [oldKey] of ordered.slice(0, Math.max(0, ordered.length - 128))) {
+      await this.storage.delete(oldKey);
+    }
+    return true;
+  }
+
+  async pollClientEvents(after) {
+    const records = await this.storage.list({ prefix: "client-event:" });
+    const events = [...records.values()]
+      .filter((event) => Number(event?.cursor || 0) > after)
+      .sort((left, right) => Number(left.cursor) - Number(right.cursor));
+    const cursor = events.reduce((maximum, event) => Math.max(maximum, Number(event.cursor) || 0), after);
+    return jsonResponse(200, { events, cursor });
   }
 
   webSocketMessage(socket, message) { return this.serialize(() => this.handleSocketMessage(socket, message)); }
@@ -1294,6 +1375,12 @@ async function receiveCall(request, env) {
     media_transport: mediaTransport,
   };
 
+  await enqueueClientEvent(env, authenticated.device.device_id, {
+    ...voipPayload,
+    event_key: `call:${call.call_uuid.toLowerCase()}:ringing:${generation}`,
+    direction: "incoming",
+  });
+
   let voipPushed = false;
   let watchPushed = false;
   try {
@@ -1480,6 +1567,19 @@ async function receiveSMS(request, env) {
     return jsonResponse(202, { duplicate: true });
   }
   await bestEffortWriteRelayState(env, dedupeKey, "1", 7 * 24 * 60 * 60);
+
+  if (!encrypted) {
+    await enqueueClientEvent(env, authenticated.device.device_id, {
+      event: "incoming_sms",
+      event_key: `sms:${stringValue(message.agent_id)}:${message.delivery_id}`,
+      delivery_id: message.delivery_id,
+      agent_id: stringValue(message.agent_id),
+      sender,
+      sim_slot: simSlot,
+      content: message.content,
+      timestamp: deliveryTimestamp,
+    });
+  }
 
   const payload = encryptedPayload || fittedSMSPayload(message.content, (content, truncated) => ({
     aps: {
@@ -1735,6 +1835,18 @@ async function receiveCallState(request, env) {
   await writeRelayState(env, lifecycleKey, JSON.stringify(transition.snapshot), 5 * 60 * 60);
   const dedupeKey = `dedupe:call-state:${authenticated.device.device_id}:${event.call_uuid}:${generation}:${event.phase}`;
   if (await readRelayState(env, dedupeKey)) return jsonResponse(202, { duplicate: true });
+  await enqueueClientEvent(env, authenticated.device.device_id, {
+    event: "call_state",
+    event_key: `call-state:${event.call_uuid.toLowerCase()}:${generation}:${event.phase}`,
+    agent_id: agentID,
+    call_id: event.call_id,
+    call_uuid: event.call_uuid.toLowerCase(),
+    generation,
+    phase: event.phase,
+    source,
+    timestamp,
+    failure: nonEmpty(event.failure) ? event.failure : null,
+  });
   const currentActivity = await readRelayRecord(
     env,
     `liveactivity:current:${authenticated.device.device_id}`,

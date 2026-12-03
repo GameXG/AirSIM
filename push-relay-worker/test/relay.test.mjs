@@ -167,6 +167,90 @@ function post(path, value) {
   });
 }
 
+test("Android remote clients can poll queued call and SMS events", async () => {
+  const env = testEnvironment();
+  env.COMMANDS = new MemoryCommandNamespace();
+  assert.equal((await worker.fetch(post("/v1/devices/register", registration), env)).status, 200);
+  const session = env.COMMANDS.session(registration.device_id);
+  assert.equal(await session.enqueueClientEvent({
+    event: "incoming_sms", event_key: "sms:test:1", delivery_id: "test-1",
+    sender: "10086", content: "synthetic", timestamp: new Date().toISOString(),
+  }), true);
+  assert.equal(await session.enqueueClientEvent({
+    event: "incoming_sms", event_key: "sms:test:1", delivery_id: "test-1",
+    sender: "10086", content: "synthetic", timestamp: new Date().toISOString(),
+  }), false);
+  assert.equal(await session.enqueueClientEvent({
+    event: "incoming_call", event_key: "call:test:ringing:1",
+    call_id: "android-call-1", call_uuid: "d9b59660-05bb-4ea8-9aeb-4505b35c93f9",
+    generation: 1, number: "10010", direction: "incoming",
+  }), true);
+  const auth = { device_id: registration.device_id, device_secret: registration.device_secret };
+  const first = await worker.fetch(post("/v1/client/events", { ...auth, after: 0 }), env);
+  assert.equal(first.status, 200);
+  const firstBody = await first.json();
+  assert.equal(firstBody.events.length, 2);
+  assert.equal(firstBody.events[0].event, "incoming_sms");
+  assert.equal(firstBody.events[1].event, "incoming_call");
+  const second = await worker.fetch(post("/v1/client/events", {
+    ...auth, after: firstBody.cursor,
+  }), env);
+  assert.deepEqual((await second.json()).events, []);
+  const bad = await worker.fetch(post("/v1/client/events", {
+    device_id: registration.device_id, device_secret: "wrong-secret-000000000000", after: 0,
+  }), env);
+  assert.equal(bad.status, 401);
+});
+
+test("incoming call and SMS events are copied to the Android client queue", async () => {
+  const env = testEnvironment();
+  env.COMMANDS = new MemoryCommandNamespace();
+  await worker.fetch(post("/v1/devices/register", registration), env);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("", { status: 200 });
+  try {
+    const now = Date.now();
+    const call = await worker.fetch(post("/v1/events/call", {
+      event: "incoming_call",
+      device_id: registration.device_id,
+      device_secret: registration.device_secret,
+      agent_id: "android-remote-test",
+      call_id: "android-call-queue-1",
+      call_uuid: "d9b59660-05bb-4ea8-9aeb-4505b35c93f9",
+      call_secret: "queue-call-secret-0123456789abcdef",
+      number: "10010",
+      issued_at: new Date(now).toISOString(),
+      expires_at: new Date(now + 60_000).toISOString(),
+    }), env);
+    assert.equal(call.status, 202);
+    const sms = await worker.fetch(post("/v1/events/sms", {
+      event: "incoming_sms",
+      device_id: registration.device_id,
+      device_secret: registration.device_secret,
+      agent_id: "android-remote-test",
+      delivery_id: "queue-sms-1",
+      sender: "+10086",
+      content: "queued",
+      timestamp: new Date(now).toISOString(),
+      sim_slot: "SIM 1",
+    }), env);
+    assert.equal(sms.status, 202);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const response = await worker.fetch(post("/v1/client/events", {
+    device_id: registration.device_id,
+    device_secret: registration.device_secret,
+    after: 0,
+  }), env);
+  const body = await response.json();
+  assert.ok(body.events.some((event) => event.event === "incoming_call"
+    && event.call_uuid === "d9b59660-05bb-4ea8-9aeb-4505b35c93f9"
+    && event.call_secret));
+  assert.ok(body.events.some((event) => event.event === "incoming_sms"
+    && event.delivery_id === "queue-sms-1"));
+});
+
 test("v2 requires explicit command target and advertises routing capability", async () => {
   const env = testEnvironment(); env.COMMANDS = new MemoryCommandNamespace();
   await worker.fetch(post("/v1/devices/register",registration),env);
@@ -1786,7 +1870,9 @@ async function withCapturedPushes(run) {
 test("healthz advertises end-to-end encrypted SMS support", async () => {
   const health = await worker.fetch(new Request("https://relay.example/healthz"), testEnvironment());
   const body = await health.json();
-  assert.deepEqual(body.capabilities, { agent_command_routing: 1, e2e_sms: 1 });
+  assert.deepEqual(body.capabilities, {
+    agent_command_routing: 1, e2e_sms: 1, android_client_events: 1,
+  });
   assert.equal(body.version, "0.2.1");
 });
 

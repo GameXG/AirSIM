@@ -315,7 +315,8 @@ public final class MainActivity extends Activity {
         if (active != null && active.ringing()) text = "来电 · " + active.title();
         else if (active != null) text = "通话中 · " + active.title();
         else if (RemoteState.connection == RemoteState.Connection.ONLINE) {
-            text = host.displayName() + " · 在线";
+            text = host.displayName() + ("relay".equals(RemoteState.transport)
+                    ? " · Relay 在线" : " · 在线");
         } else if (RemoteState.connection == RemoteState.Connection.CONNECTING) {
             text = "正在连接 " + host.displayName();
         } else {
@@ -356,9 +357,14 @@ public final class MainActivity extends Activity {
             callsDetail.setText("先配对一个安卓主机，才能远程拨号、接听和收发短信。");
         } else {
             boolean online = RemoteState.connection == RemoteState.Connection.ONLINE;
-            callsStatus.setText(online ? "已连接" : "离线");
+            callsStatus.setText(online
+                    ? ("relay".equals(RemoteState.transport) ? "Relay 已连接" : "已连接")
+                    : "离线");
             callsStatus.setTextColor(online ? Ui.ACCENT : Ui.DANGER);
-            callsDetail.setText(host.displayName() + "  " + host.addressLine()
+            callsDetail.setText(host.displayName() + "  "
+                    + ("relay".equals(RemoteState.transport)
+                    ? (host.relayUrl == null ? "Relay" : host.relayUrl)
+                    : host.addressLine())
                     + (RemoteState.lastError.isEmpty() ? "" : "\n" + RemoteState.lastError));
         }
         RemoteState.ActiveCall active = RemoteState.active;
@@ -528,6 +534,36 @@ public final class MainActivity extends Activity {
         boolean fullScreen = CallNotifier.canUseFullScreenIntent(this);
         settingsPermissions.addView(permissionRow("全屏来电", fullScreen,
                 "Android 14 特殊访问；未开启时显示可操作横幅", this::openFullScreenSettings));
+
+        RemoteHost activeHost = hosts.active();
+        LinearLayout modeCard = Ui.card(this);
+        modeCard.setPadding(Ui.dp(this, 14), Ui.dp(this, 13), Ui.dp(this, 14), Ui.dp(this, 13));
+        modeCard.addView(Ui.overline(this, "连接模式"));
+        modeCard.addView(Ui.label(this, activeHost == null ? "尚未配对"
+                        : activeHost.relayPreferred() ? "Relay 公网"
+                        : activeHost.lanPreferred() ? "仅局域网" : "自动：局域网优先，失败回退 Relay",
+                14, Ui.TEXT, Gravity.START), Ui.top(this, 5));
+        modeCard.addView(Ui.description(this, activeHost != null && activeHost.hasRelay()
+                ? "Relay 使用主机已经配置的自建／Cloudflare Relay，不会在通话中切换。"
+                : "主机尚未共享 Relay 凭据，只能使用局域网。"), Ui.top(this, 4));
+        LinearLayout modeRow = Ui.row(this);
+        String modeValue = activeHost == null ? "auto" : activeHost.connectionMode;
+        TextView auto = Ui.secondaryButton(this, "自动");
+        auto.setTextColor("auto".equals(modeValue) ? Ui.ACCENT : Ui.TEXT);
+        auto.setOnClickListener(ignored -> setConnectionMode("auto"));
+        modeRow.addView(auto, Ui.weightEnd(this));
+        TextView lan = Ui.secondaryButton(this, "局域网");
+        lan.setTextColor("lan".equals(modeValue) ? Ui.ACCENT : Ui.TEXT);
+        lan.setOnClickListener(ignored -> setConnectionMode("lan"));
+        modeRow.addView(lan, Ui.weightEnd(this));
+        TextView relay = Ui.secondaryButton(this, "Relay");
+        relay.setTextColor("relay".equals(modeValue) ? Ui.ACCENT : Ui.TEXT);
+        relay.setEnabled(activeHost != null && activeHost.hasRelay());
+        relay.setOnClickListener(ignored -> setConnectionMode("relay"));
+        modeRow.addView(relay, Ui.weightStart(this));
+        modeCard.addView(modeRow, Ui.top(this, 10));
+        settingsPermissions.addView(modeCard, Ui.top(this, 12));
+
         LinearLayout service = Ui.card(this);
         service.addView(Ui.overline(this, "后台连接"));
         service.addView(Ui.label(this, RemoteState.connection == RemoteState.Connection.ONLINE
@@ -574,14 +610,21 @@ public final class MainActivity extends Activity {
         dialButton.setEnabled(false);
         dialButton.setText("正在拨号…");
         String operationId = UUID.randomUUID().toString().toLowerCase();
+        boolean relay = shouldUseRelay(host);
         new Thread(() -> {
             String error = "";
+            RelayApi.RelayCall relayCall = null;
             try {
-                new AirSIMApi(host).dial(number, operationId, "");
+                if (relay) {
+                    relayCall = new RelayApi(host).dial(host.agentId, number);
+                } else {
+                    new AirSIMApi(host).dial(number, operationId, "");
+                }
             } catch (Exception failure) {
                 error = failure.getMessage() == null ? "拨号失败" : failure.getMessage();
             }
             String finalError = error;
+            RelayApi.RelayCall finalRelayCall = relayCall;
             runOnUiThread(() -> {
                 if (!finalError.isEmpty()) {
                     toast(finalError);
@@ -589,16 +632,47 @@ public final class MainActivity extends Activity {
                     dialButton.setText("通过安卓手机拨号");
                     return;
                 }
+                String callId = "";
+                if (finalRelayCall != null) {
+                    RemoteState.publishRelayOutgoing(finalRelayCall, "dialing");
+                    callId = finalRelayCall.callId;
+                }
                 Intent call = new Intent(this, CallActivity.class)
                         .putExtra(CallActivity.EXTRA_HOST_ID, host.agentId)
                         .putExtra(CallActivity.EXTRA_OPERATION_ID, operationId)
                         .putExtra(CallActivity.EXTRA_NUMBER, number)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (!callId.isEmpty()) call.putExtra(CallActivity.EXTRA_CALL_ID, callId);
                 startActivity(call);
                 dialButton.setEnabled(true);
                 dialButton.setText("通过安卓手机拨号");
             });
         }, "airsim-dial").start();
+    }
+
+    private boolean shouldUseRelay(RemoteHost host) {
+        if (host == null || !host.hasRelay()) return false;
+        if (host.relayPreferred()) return true;
+        if (host.lanPreferred()) return false;
+        return RemoteState.connection != RemoteState.Connection.ONLINE
+                || "relay".equals(RemoteState.transport);
+    }
+
+    private void setConnectionMode(String mode) {
+        RemoteHost host = hosts.active();
+        if (host == null) return;
+        if (RemoteState.active != null) {
+            toast("通话中不能切换连接模式");
+            return;
+        }
+        if ("relay".equals(mode) && !host.hasRelay()) {
+            toast("主机未共享 Relay 凭据");
+            return;
+        }
+        host.connectionMode = mode;
+        hosts.save(host);
+        restartConnection();
+        refreshSettings();
     }
 
     private void restartConnection() {
@@ -706,7 +780,7 @@ public final class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "0.1.1";
+            return "0.1.2";
         }
     }
 

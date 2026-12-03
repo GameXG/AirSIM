@@ -166,6 +166,26 @@ public final class PairingServer implements Closeable {
             }
             JSONObject response = new JSONObject(agentResponse)
                     .put("agent_id", AndroidAgentIdentity.agentID(context));
+            if (remoteClient) {
+                // The paired Android client may fall back to the same self-hosted
+                // Relay when it is outside the LAN. Share only the existing cloud
+                // identity over this encrypted pairing channel; never create a
+                // second registration that could replace the iPhone/Relay record.
+                JSONObject cloud = new StandaloneAgentStore(context).registration();
+                if (cloud != null && !cloud.optBoolean("local_mode", false)
+                        && cloud.optBoolean("cloud_enabled", true)) {
+                    String relayURL = cloud.optString("relay_url", "").trim();
+                    String relayDeviceID = cloud.optString("device_id", "").trim();
+                    String relayDeviceSecret = cloud.optString("device_secret", "");
+                    if (!relayURL.isEmpty() && !relayDeviceID.isEmpty() && !relayDeviceSecret.isEmpty()) {
+                        response.put("relay", new JSONObject()
+                                .put("url", relayURL)
+                                .put("device_id", relayDeviceID)
+                                .put("device_secret", relayDeviceSecret));
+                        BridgeLog.info("pairing_remote_client_relay_shared");
+                    }
+                }
+            }
             VoWLANPairingStore.saveEncoded(context, vowlanSecret);
             BridgeLog.info("vowlan_pairing_client_saved clients="
                     + VoWLANPairingStore.records(context).size());

@@ -28,6 +28,11 @@ public final class CallActivity extends Activity {
     public static final String EXTRA_ACTION = "action";
     public static final String EXTRA_OPERATION_ID = "operation_id";
     public static final String EXTRA_NUMBER = "number";
+    public static final String EXTRA_RELAY_UUID = "relay_call_uuid";
+    public static final String EXTRA_RELAY_GENERATION = "relay_generation";
+    public static final String EXTRA_RELAY_SECRET = "relay_call_secret";
+    public static final String EXTRA_RELAY_MEDIA_URL = "relay_media_url";
+    public static final String EXTRA_RELAY_AGENT_ID = "relay_agent_id";
     public static final String ACTION_ANSWER = "answer";
     public static final String ACTION_REJECT = "reject";
     private static final int REQUEST_AUDIO = 301;
@@ -80,6 +85,24 @@ public final class CallActivity extends Activity {
         if (host == null) {
             finish();
             return;
+        }
+        String relayUuid = getIntent().getStringExtra(EXTRA_RELAY_UUID);
+        String relaySecret = getIntent().getStringExtra(EXTRA_RELAY_SECRET);
+        String relayMediaURL = getIntent().getStringExtra(EXTRA_RELAY_MEDIA_URL);
+        if (relayUuid != null && !relayUuid.isEmpty()
+                && relaySecret != null && !relaySecret.isEmpty()
+                && relayMediaURL != null && !relayMediaURL.isEmpty()) {
+            RelayApi.RelayCall relay = new RelayApi.RelayCall();
+            relay.callId = callId;
+            relay.callUuid = relayUuid;
+            relay.generation = Math.max(1,
+                    getIntent().getLongExtra(EXTRA_RELAY_GENERATION, 1));
+            relay.callSecret = relaySecret;
+            relay.mediaUrl = relayMediaURL;
+            relay.agentId = getIntent().getStringExtra(EXTRA_RELAY_AGENT_ID);
+            relay.number = fallbackNumber;
+            RemoteState.publishRelayIncoming(relay, "ringing", false);
+            RemoteConnectionService.start(this);
         }
         setContentView(buildPage());
         running = true;
@@ -204,6 +227,23 @@ public final class CallActivity extends Activity {
     }
 
     private void startPolling() {
+        RemoteState.ActiveCall current = RemoteState.active;
+        if (host.relayPreferred() || "relay".equals(RemoteState.transport)
+                || (current != null && current.relay)) {
+            pollThread = new Thread(() -> {
+                while (running) {
+                    runOnUiThread(() -> update(new JSONObject()));
+                    try {
+                        Thread.sleep(500);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }, "airsim-relay-call-state");
+            pollThread.start();
+            return;
+        }
         pollThread = new Thread(() -> {
             AirSIMApi api;
             try {
@@ -298,16 +338,55 @@ public final class CallActivity extends Activity {
         if (ending) return;
         phaseDetail.setText("正在接听…");
         callId = callId == null ? "" : callId;
+        RemoteState.ActiveCall active = RemoteState.active;
+        if (active != null && active.relay) {
+            sendRelayAction(active, "answer", "接听失败");
+            return;
+        }
         sendAction(api -> api.answer(callId), "接听失败");
+    }
+
+    private void sendRelayAction(RemoteState.ActiveCall active, String action, String label) {
+        new Thread(() -> {
+            String error = "";
+            try {
+                new RelayApi(host).callAction(relayCall(active), action);
+            } catch (Exception failure) {
+                error = failure.getMessage() == null ? label : failure.getMessage();
+            }
+            String finalError = error;
+            runOnUiThread(() -> {
+                if (!finalError.isEmpty()) {
+                    phaseDetail.setText(finalError);
+                    toast(finalError);
+                }
+            });
+        }, "airsim-relay-call-action").start();
+    }
+
+    private static RelayApi.RelayCall relayCall(RemoteState.ActiveCall active) {
+        RelayApi.RelayCall call = new RelayApi.RelayCall();
+        call.callId = active.id;
+        call.callUuid = active.callUuid;
+        call.generation = active.generation;
+        call.callSecret = active.callSecret;
+        call.mediaUrl = active.mediaUrl;
+        call.agentId = active.agentId;
+        call.number = active.number;
+        call.direction = active.direction;
+        return call;
     }
 
     private void reject() {
         if (ending) return;
         ending = true;
         String target = callId;
+        RemoteState.ActiveCall active = RemoteState.active;
+        boolean relay = active != null && active.relay;
         new Thread(() -> {
             try {
-                new AirSIMApi(host).reject(target);
+                if (relay) new RelayApi(host).callAction(relayCall(active), "reject");
+                else new AirSIMApi(host).reject(target);
             } catch (Exception ignored) {}
             runOnUiThread(() -> {
                 CallNotifier.clearIncoming(this, target);
@@ -321,24 +400,32 @@ public final class CallActivity extends Activity {
         ending = true;
         String requested = callId;
         phaseDetail.setText("正在挂断…");
+        RemoteState.ActiveCall active = RemoteState.active;
+        boolean relay = active != null && active.relay;
         new Thread(() -> {
-            AirSIMApi api;
-            try {
-                api = new AirSIMApi(host);
-            } catch (Exception invalid) {
-                runOnUiThread(this::finish);
-                return;
-            }
             String target = requested;
-            try {
-                if (target == null || target.isEmpty()) {
-                    JSONObject status = api.status();
-                    JSONObject active = status.optJSONObject("active");
-                    if (active != null) target = active.optString("id", "");
+            if (relay) {
+                try {
+                    new RelayApi(host).callAction(relayCall(active), "end");
+                } catch (Exception ignored) {}
+            } else {
+                AirSIMApi api;
+                try {
+                    api = new AirSIMApi(host);
+                } catch (Exception invalid) {
+                    runOnUiThread(this::finish);
+                    return;
                 }
-                if (target != null && !target.isEmpty()) api.hangup(target);
-            } catch (Exception ignored) {
-                // The call may already have ended; close the local surface anyway.
+                try {
+                    if (target == null || target.isEmpty()) {
+                        JSONObject status = api.status();
+                        JSONObject raw = status.optJSONObject("active");
+                        if (raw != null) target = raw.optString("id", "");
+                    }
+                    if (target != null && !target.isEmpty()) api.hangup(target);
+                } catch (Exception ignored) {
+                    // The call may already have ended; close the local surface anyway.
+                }
             }
             String finalTarget = target == null ? "" : target;
             runOnUiThread(() -> {
@@ -380,8 +467,14 @@ public final class CallActivity extends Activity {
             return;
         }
         audioStarted = true;
-        CallAudioService.start(this, host.agentId, callId);
-        audioStatus.setText("正在建立双向音频…");
+        RemoteState.ActiveCall active = RemoteState.active;
+        if (active != null && active.relay) {
+            CallAudioService.startRelay(this, host.agentId, callId, relayCall(active));
+            audioStatus.setText("正在建立 Relay 音频…");
+        } else {
+            CallAudioService.start(this, host.agentId, callId);
+            audioStatus.setText("正在建立双向音频…");
+        }
     }
 
     private void toggleMute() {
@@ -389,6 +482,8 @@ public final class CallActivity extends Activity {
         CallAudioService.setMuted(muted);
         muteButton.setText(muted ? "取消静音" : "静音");
         muteButton.setTextColor(muted ? Ui.WARNING : Ui.TEXT);
+        RemoteState.ActiveCall active = RemoteState.active;
+        if (active != null && active.relay) return;
         final RemoteHost target = host;
         new Thread(() -> {
             try {
@@ -410,9 +505,15 @@ public final class CallActivity extends Activity {
 
     private void sendDtmf(String digit) {
         String target = callId;
+        RemoteState.ActiveCall active = RemoteState.active;
+        boolean relay = active != null && active.relay;
         new Thread(() -> {
             try {
-                new AirSIMApi(host).dtmf(target, digit);
+                if (relay) new RelayApi(host).dtmf(
+                        active.agentId == null || active.agentId.isEmpty()
+                                ? host.agentId : active.agentId,
+                        relayCall(active), digit);
+                else new AirSIMApi(host).dtmf(target, digit);
             } catch (Exception error) {
                 runOnUiThread(() -> toast("DTMF 发送失败"));
             }

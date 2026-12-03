@@ -2025,12 +2025,16 @@ public final class MainActivity extends Activity {
             @Override public void onSucceeded(String agentResponse) {
                 BridgeLog.info("pairing_completed");
                 boolean localMode = false;
+                boolean remoteClient = false;
                 try {
-                    localMode = new JSONObject(agentResponse).optBoolean("local_mode", false);
+                    JSONObject response = new JSONObject(agentResponse);
+                    localMode = response.optBoolean("local_mode", false);
+                    remoteClient = response.optBoolean("remote_client", false);
                 } catch (Exception ignored) {
                     // Older Agent responses do not carry a mode marker.
                 }
                 boolean pairedLocally = localMode;
+                boolean pairedRemoteClient = remoteClient;
                 runOnUiThread(() -> {
                     cancelPairingCountdown();
                     if (pairingCodeView != null) {
@@ -2038,7 +2042,9 @@ public final class MainActivity extends Activity {
                         pairingCodeView.setTextSize(28);
                     }
                     if (pairingCountdownView != null) pairingCountdownView.setText("VoWLAN 密钥已安全保存");
-                    if (pairingStatus != null) pairingStatus.setText(pairedLocally
+                    if (pairingStatus != null) pairingStatus.setText(pairedRemoteClient
+                            ? "Android 远程客户端已配对；主机的 iPhone／Relay 注册保持不变"
+                            : pairedLocally
                             ? "本地模式已启用，不使用 Relay 或 Push"
                             : "iOS Push 身份已写入 Android Agent");
                     refreshAgent();

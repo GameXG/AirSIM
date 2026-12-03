@@ -56,6 +56,16 @@ public final class RemoteIntegrationTests {
             JSONObject sent = api.sendSms("+10010", "hello");
             if (!sent.optBoolean("sent")) throw new AssertionError("SMS send rejected");
             api.acknowledgeSms(new JSONArray().put("sms-1"));
+            host.emptyStatus();
+            try {
+                api.status();
+                throw new AssertionError("empty status response was accepted");
+            } catch (Exception expected) {
+                String message = expected.getMessage() == null ? "" : expected.getMessage();
+                if (!message.contains("空响应") || !message.contains("/api/calls/status")) {
+                    throw new AssertionError("unhelpful empty-response error: " + message);
+                }
+            }
             System.out.println("AirSIM remote integration tests passed");
         }
     }
@@ -75,6 +85,7 @@ public final class RemoteIntegrationTests {
         private volatile byte[] secretBytes;
         private volatile String callState = "idle";
         private volatile long revision = 7;
+        private volatile boolean emptyStatus;
 
         FakeHost(String host, String code, String secret) throws Exception {
             this(host, 0, code, secret);
@@ -99,6 +110,10 @@ public final class RemoteIntegrationTests {
 
         int pcmPort() {
             return pcmServer.getLocalPort();
+        }
+
+        void emptyStatus() {
+            emptyStatus = true;
         }
 
         private void pcmLoop() {
@@ -195,6 +210,11 @@ public final class RemoteIntegrationTests {
                 respond(socket, 200, "{}");
                 return;
             }
+            if ("/fake/empty-status".equals(path)) {
+                emptyStatus = true;
+                respond(socket, 200, "{}");
+                return;
+            }
             if ("/pair/v1/info".equals(path)) {
                 respond(socket, 200, new JSONObject()
                         .put("product", "airsim-pair").put("version", 1)
@@ -255,7 +275,7 @@ public final class RemoteIntegrationTests {
                         .put("model", "T1").put("phone_number", "+10086")
                         .put("sim_slots", new JSONArray()).toString());
             } else if ("/api/calls/status".equals(path)) {
-                respond(socket, 200, status().toString());
+                respond(socket, 200, emptyStatus ? "" : status().toString());
             } else if (path.startsWith("/api/calls/events")) {
                 respond(socket, 200, status().toString());
             } else if ("/api/calls/answer".equals(path)) {

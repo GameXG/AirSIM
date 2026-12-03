@@ -706,7 +706,7 @@ public final class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "0.1.0";
+            return "0.1.1";
         }
     }
 

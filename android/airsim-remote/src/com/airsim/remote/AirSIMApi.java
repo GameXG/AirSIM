@@ -57,11 +57,15 @@ public final class AirSIMApi {
         final int status;
         final String body;
         final String nonce;
+        final String method;
+        final String path;
 
-        Response(int status, String body, String nonce) {
+        Response(int status, String body, String nonce, String method, String path) {
             this.status = status;
             this.body = body;
             this.nonce = nonce;
+            this.method = method;
+            this.path = path;
         }
     }
 
@@ -144,8 +148,10 @@ public final class AirSIMApi {
 
     public void setMuted(boolean muted) throws Exception {
         JSONObject payload = new JSONObject().put("muted", muted);
-        object(signed("POST", "/api/calls/audio/mute",
-                payload.toString().getBytes(StandardCharsets.UTF_8), 5_000));
+        Response response = signed("POST", "/api/calls/audio/mute",
+                payload.toString().getBytes(StandardCharsets.UTF_8), 5_000);
+        if (response.status == 204 || response.body.isBlank()) return;
+        object(response);
     }
 
     public JSONArray messages() throws Exception {
@@ -154,7 +160,12 @@ public final class AirSIMApi {
             object(response);
             return new JSONArray();
         }
-        return new JSONArray(response.body);
+        requireBody(response);
+        try {
+            return new JSONArray(response.body);
+        } catch (Exception error) {
+            throw invalid(response, error);
+        }
     }
 
     public JSONObject sendSms(String phone, String message) throws Exception {
@@ -166,14 +177,19 @@ public final class AirSIMApi {
     public void acknowledgeSms(JSONArray ids) throws Exception {
         if (ids == null || ids.length() == 0) return;
         JSONObject payload = new JSONObject().put("ids", ids);
-        object(signed("POST", "/api/sms/ack",
-                payload.toString().getBytes(StandardCharsets.UTF_8), 8_000));
+        Response response = signed("POST", "/api/sms/ack",
+                payload.toString().getBytes(StandardCharsets.UTF_8), 8_000);
+        if (response.status == 204 || response.body.isBlank()) return;
+        object(response);
     }
 
     private void postCall(String path, String callId) throws Exception {
         JSONObject payload = new JSONObject();
         if (callId != null && !callId.isEmpty()) payload.put("call_id", callId);
-        object(signed("POST", path, payload.toString().getBytes(StandardCharsets.UTF_8), 12_000));
+        Response response = signed("POST", path,
+                payload.toString().getBytes(StandardCharsets.UTF_8), 12_000);
+        if (response.status == 204 || response.body.isBlank()) return;
+        object(response);
     }
 
     private JSONObject object(Response response) throws Exception {
@@ -185,7 +201,26 @@ public final class AirSIMApi {
             throw new ApiException(response.status,
                     error.isEmpty() ? "安卓网关返回 HTTP " + response.status : error);
         }
-        return new JSONObject(response.body);
+        requireBody(response);
+        try {
+            return new JSONObject(response.body);
+        } catch (Exception error) {
+            throw invalid(response, error);
+        }
+    }
+
+    private static void requireBody(Response response) throws ApiException {
+        if (response.body == null || response.body.isBlank()) {
+            throw new ApiException(response.status,
+                    "安卓网关返回空响应（" + response.method + " " + response.path
+                            + "，HTTP " + response.status + "）");
+        }
+    }
+
+    private static ApiException invalid(Response response, Exception error) {
+        return new ApiException(response.status,
+                "安卓网关响应格式错误（" + response.method + " " + response.path
+                        + "）：" + error.getMessage());
     }
 
     private Response signed(String method, String pathAndQuery, byte[] body, int timeoutMs)
@@ -238,27 +273,73 @@ public final class AirSIMApi {
                 if (colon > 0) headers.put(line.substring(0, colon).trim().toLowerCase(Locale.ROOT),
                         line.substring(colon + 1).trim());
             }
-            int length = 0;
-            String encoded = headers.get("content-length");
-            if (encoded != null) {
-                try {
-                    length = Integer.parseInt(encoded);
-                } catch (NumberFormatException invalid) {
-                    throw new IOException("安卓网关响应长度无效");
+            String transfer = headers.get("transfer-encoding");
+            String responseBody;
+            if (transfer != null && transfer.toLowerCase(Locale.ROOT).contains("chunked")) {
+                responseBody = readChunked(input);
+            } else {
+                int length = 0;
+                String encoded = headers.get("content-length");
+                if (encoded != null) {
+                    try {
+                        length = Integer.parseInt(encoded);
+                    } catch (NumberFormatException invalid) {
+                        throw new IOException("安卓网关响应长度无效");
+                    }
                 }
+                if (length < 0 || length > MAX_RESPONSE) {
+                    throw new IOException("安卓网关响应过大");
+                }
+                ByteArrayOutputStream response = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8_192];
+                int remaining = length;
+                while (remaining > 0) {
+                    int count = input.read(buffer, 0, Math.min(buffer.length, remaining));
+                    if (count < 0) throw new IOException("安卓网关响应不完整");
+                    response.write(buffer, 0, count);
+                    remaining -= count;
+                }
+                responseBody = response.toString(StandardCharsets.UTF_8.name());
             }
-            if (length < 0 || length > MAX_RESPONSE) throw new IOException("安卓网关响应过大");
-            ByteArrayOutputStream response = new ByteArrayOutputStream();
-            byte[] buffer = new byte[8_192];
-            int remaining = length;
-            while (remaining > 0) {
-                int count = input.read(buffer, 0, Math.min(buffer.length, remaining));
-                if (count < 0) throw new IOException("安卓网关响应不完整");
-                response.write(buffer, 0, count);
-                remaining -= count;
-            }
-            return new Response(status, response.toString(StandardCharsets.UTF_8.name()), nonce);
+            return new Response(status, responseBody, nonce, method, path);
         }
+    }
+
+    private String readChunked(InputStream input) throws IOException {
+        ByteArrayOutputStream response = new ByteArrayOutputStream();
+        while (true) {
+            String line = readLine(input);
+            if (line == null) throw new IOException("安卓网关分块响应不完整");
+            int semicolon = line.indexOf(';');
+            String sizeText = (semicolon < 0 ? line : line.substring(0, semicolon)).trim();
+            int size;
+            try {
+                size = Integer.parseInt(sizeText, 16);
+            } catch (NumberFormatException invalid) {
+                throw new IOException("安卓网关分块长度无效");
+            }
+            if (size < 0 || response.size() + size > MAX_RESPONSE) {
+                throw new IOException("安卓网关响应过大");
+            }
+            if (size == 0) {
+                while (true) {
+                    String trailer = readLine(input);
+                    if (trailer == null || trailer.isEmpty()) break;
+                }
+                break;
+            }
+            byte[] chunk = new byte[size];
+            int read = 0;
+            while (read < size) {
+                int count = input.read(chunk, read, size - read);
+                if (count < 0) throw new IOException("安卓网关分块响应不完整");
+                read += count;
+            }
+            response.write(chunk, 0, size);
+            String end = readLine(input);
+            if (end == null || !end.isEmpty()) throw new IOException("安卓网关分块响应无效");
+        }
+        return response.toString(StandardCharsets.UTF_8.name());
     }
 
     private static String readLine(InputStream input) throws IOException {

@@ -102,6 +102,10 @@ public final class PairingClient {
         if (response.status != 200) {
             throw new IOException(pairingError(response.status, response.body));
         }
+        if (response.body == null || response.body.isBlank()) {
+            throw new IOException("配对网关返回空响应（POST /pair/v1/claim，HTTP "
+                    + response.status + "）");
+        }
         JSONObject body = new JSONObject(response.body);
         if (!body.optBoolean("configured", false)) {
             throw new IOException("安卓端拒绝保存配对");
@@ -143,6 +147,10 @@ public final class PairingClient {
         if (response.status != 200) {
             throw new IOException(response.status == 404
                     ? "对方不是 AirSIM 配对网关" : "读取配对信息失败");
+        }
+        if (response.body == null || response.body.isBlank()) {
+            throw new IOException("配对网关返回空响应（GET /pair/v1/info，HTTP "
+                    + response.status + "）；请确认端口是安卓配对页显示的端口");
         }
         JSONObject body = new JSONObject(response.body);
         if (!"airsim-pair".equals(body.optString("product"))
@@ -216,19 +224,63 @@ public final class PairingClient {
                 if (colon > 0) headers.put(line.substring(0, colon).trim().toLowerCase(Locale.ROOT),
                         line.substring(colon + 1).trim());
             }
-            int length = Integer.parseInt(headers.getOrDefault("content-length", "0"));
-            if (length < 0 || length > MAX_RESPONSE) throw new IOException("配对响应过大");
-            ByteArrayOutputStream responseBody = new ByteArrayOutputStream();
-            byte[] buffer = new byte[4096];
-            int remaining = length;
-            while (remaining > 0) {
-                int count = input.read(buffer, 0, Math.min(buffer.length, remaining));
-                if (count < 0) throw new IOException("配对响应不完整");
-                responseBody.write(buffer, 0, count);
-                remaining -= count;
+            String transfer = headers.get("transfer-encoding");
+            String responseBody;
+            if (transfer != null && transfer.toLowerCase(Locale.ROOT).contains("chunked")) {
+                responseBody = readChunked(input);
+            } else {
+                int length = Integer.parseInt(headers.getOrDefault("content-length", "0"));
+                if (length < 0 || length > MAX_RESPONSE) throw new IOException("配对响应过大");
+                ByteArrayOutputStream bodyBuffer = new ByteArrayOutputStream();
+                byte[] buffer = new byte[4096];
+                int remaining = length;
+                while (remaining > 0) {
+                    int count = input.read(buffer, 0, Math.min(buffer.length, remaining));
+                    if (count < 0) throw new IOException("配对响应不完整");
+                    bodyBuffer.write(buffer, 0, count);
+                    remaining -= count;
+                }
+                responseBody = bodyBuffer.toString(StandardCharsets.UTF_8.name());
             }
-            return new Response(status, responseBody.toString(StandardCharsets.UTF_8.name()));
+            return new Response(status, responseBody);
         }
+    }
+
+    private static String readChunked(InputStream input) throws IOException {
+        ByteArrayOutputStream response = new ByteArrayOutputStream();
+        while (true) {
+            String line = readLine(input);
+            if (line == null) throw new IOException("配对分块响应不完整");
+            int semicolon = line.indexOf(';');
+            String sizeText = (semicolon < 0 ? line : line.substring(0, semicolon)).trim();
+            int size;
+            try {
+                size = Integer.parseInt(sizeText, 16);
+            } catch (NumberFormatException invalid) {
+                throw new IOException("配对分块长度无效");
+            }
+            if (size < 0 || response.size() + size > MAX_RESPONSE) {
+                throw new IOException("配对响应过大");
+            }
+            if (size == 0) {
+                while (true) {
+                    String trailer = readLine(input);
+                    if (trailer == null || trailer.isEmpty()) break;
+                }
+                break;
+            }
+            byte[] chunk = new byte[size];
+            int read = 0;
+            while (read < size) {
+                int count = input.read(chunk, read, size - read);
+                if (count < 0) throw new IOException("配对分块响应不完整");
+                read += count;
+            }
+            response.write(chunk, 0, size);
+            String end = readLine(input);
+            if (end == null || !end.isEmpty()) throw new IOException("配对分块响应无效");
+        }
+        return response.toString(StandardCharsets.UTF_8.name());
     }
 
     private static String readLine(InputStream input) throws IOException {

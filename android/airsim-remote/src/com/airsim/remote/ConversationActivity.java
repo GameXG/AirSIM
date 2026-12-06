@@ -166,7 +166,7 @@ public final class ConversationActivity extends Activity {
         send.setEnabled(false);
         send.setText("发送中…");
         boolean relay = "relay".equals(RemoteState.transport)
-                || (host.hasRelay() && host.relayPreferred());
+                || (CloudRelayStore.isHostCurrent(this, host) && host.relayPreferred());
         new Thread(() -> {
             String error = "";
             try {

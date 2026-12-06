@@ -135,14 +135,21 @@ final class StandaloneAgentStore {
         JSONObject registration = registration();
         boolean configured = registration != null;
         boolean localMode = configured && registration.optBoolean("local_mode", false);
+        boolean androidClient = configured
+                && "android".equals(registration.optString("client_platform", ""));
         JSONObject result = new JSONObject()
                 .put("local_mode", localMode)
                 .put("cloud_enabled", !RelayEgressGate.shared.isBlocked() && configured && !localMode
                         && registration.optBoolean("cloud_enabled", true))
                 .put("configured", configured)
-                .put("call_push_ready", configured && (!registration.optString("voip_token", "").isEmpty()
+                .put("client_platform", androidClient ? "android" : "ios")
+                // A takeover client has no APNs tokens; its calls and messages
+                // arrive through the Relay client-event queue instead.
+                .put("call_push_ready", configured && (androidClient
+                        || !registration.optString("voip_token", "").isEmpty()
                         || !registration.optString("watch_voip_token", "").isEmpty()))
-                .put("message_push_ready", configured && !registration.optString("alert_token", "").isEmpty())
+                .put("message_push_ready", configured && (androidClient
+                        || !registration.optString("alert_token", "").isEmpty()))
                 .put("last_error", lastError())
                 .put("wan_interface", "android-default");
         if (configured) {
@@ -176,6 +183,7 @@ final class StandaloneAgentStore {
                 || relay.getRawUserInfo() != null) {
             throw new IllegalArgumentException("relay_url 必须是无凭据的 HTTPS 地址");
         }
+        boolean androidClient = "android".equals(value.optString("client_platform", "").trim());
         boolean hasToken = false;
         for (String key : new String[]{"voip_token", "alert_token", "watch_voip_token",
                 "live_activity_push_to_start_token"}) {
@@ -187,7 +195,9 @@ final class StandaloneAgentStore {
                 }
             }
         }
-        if (!hasToken) throw new IllegalArgumentException("至少需要一个 APNs token");
+        // An Android takeover client mimics the iPhone's cloud role without
+        // APNs; it consumes the Relay client-event queue by polling.
+        if (!hasToken && !androidClient) throw new IllegalArgumentException("至少需要一个 APNs token");
         String watchToken = value.optString("watch_voip_token", "");
         if (!watchToken.isEmpty() && !(bundleID + ".watchkitapp").equals(value.optString("watch_bundle_id", ""))) {
             throw new IllegalArgumentException("watch_bundle_id 与主应用不匹配");

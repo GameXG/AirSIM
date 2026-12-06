@@ -67,6 +67,9 @@ public final class MainActivity extends Activity {
     private LinearLayout threadsContainer;
     private LinearLayout devicesContainer;
     private LinearLayout settingsPermissions;
+    private EditText relayUrlInput;
+    private TextView relayStatus;
+    private TextView relaySelfTest;
     private String lastMessagesSignature;
     private int lastRecentSignature = Integer.MIN_VALUE;
     private String openedIncomingCall = "";
@@ -164,6 +167,9 @@ public final class MainActivity extends Activity {
         threadsContainer = null;
         devicesContainer = null;
         settingsPermissions = null;
+        relayUrlInput = null;
+        relayStatus = null;
+        relaySelfTest = null;
         View view = switch (target) {
             case CALLS -> callsPage();
             case MESSAGES -> messagesPage();
@@ -535,6 +541,42 @@ public final class MainActivity extends Activity {
         settingsPermissions.addView(permissionRow("全屏来电", fullScreen,
                 "Android 14 特殊访问；未开启时显示可操作横幅", this::openFullScreenSettings));
 
+        CloudRelayStore cloud = new CloudRelayStore(this);
+        LinearLayout cloudCard = Ui.card(this);
+        cloudCard.setPadding(Ui.dp(this, 14), Ui.dp(this, 13), Ui.dp(this, 14), Ui.dp(this, 13));
+        cloudCard.addView(Ui.overline(this, "云端 Relay"));
+        String cloudUrl = cloud.relayUrl();
+        String cloudHost = "";
+        try {
+            if (!cloudUrl.isEmpty()) cloudHost = java.net.URI.create(cloudUrl).getHost();
+        } catch (Exception ignored) {}
+        relayStatus = Ui.label(this, cloud.configured()
+                        ? "已配置 · " + (cloudHost == null ? cloudUrl : cloudHost)
+                        : "未配置",
+                15, cloud.configured() ? Ui.ACCENT : Ui.WARNING, Gravity.START);
+        cloudCard.addView(relayStatus, Ui.top(this, 5));
+        cloudCard.addView(Ui.label(this, cloud.configured()
+                        ? "本机拥有独立 Relay 身份 " + cloud.deviceIdHint()
+                        + "。配对时主机会按这个身份上报来电、短信和命令。"
+                        : "像 iPhone 一样配置 Relay 地址并注册本机身份；"
+                        + "保存后再重新配对主机。",
+                12, cloud.configured() ? Ui.MUTED : Ui.WARNING, Gravity.START), Ui.top(this, 4));
+        relayUrlInput = Ui.input(this, "https://relay.example.com",
+                android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        relayUrlInput.setSingleLine(true);
+        relayUrlInput.setText(cloudUrl);
+        cloudCard.addView(relayUrlInput, Ui.top(this, 9));
+        TextView saveRelay = Ui.secondaryButton(this, "保存 Relay 地址并注册");
+        saveRelay.setOnClickListener(ignored -> saveRelayAddress());
+        cloudCard.addView(saveRelay, Ui.top(this, 9));
+        TextView selfTest = Ui.secondaryButton(this, "云端连接自检");
+        selfTest.setOnClickListener(ignored -> runCloudSelfTest());
+        cloudCard.addView(selfTest, Ui.top(this, 6));
+        relaySelfTest = Ui.description(this, relayDiagnosticText(cloud));
+        cloudCard.addView(relaySelfTest, Ui.top(this, 8));
+        settingsPermissions.addView(cloudCard, Ui.top(this, 12));
+
         RemoteHost activeHost = hosts.active();
         LinearLayout modeCard = Ui.card(this);
         modeCard.setPadding(Ui.dp(this, 14), Ui.dp(this, 13), Ui.dp(this, 14), Ui.dp(this, 13));
@@ -543,9 +585,12 @@ public final class MainActivity extends Activity {
                         : activeHost.relayPreferred() ? "Relay 公网"
                         : activeHost.lanPreferred() ? "仅局域网" : "自动：局域网优先，失败回退 Relay",
                 14, Ui.TEXT, Gravity.START), Ui.top(this, 5));
-        modeCard.addView(Ui.description(this, activeHost != null && activeHost.hasRelay()
-                ? "Relay 使用主机已经配置的自建／Cloudflare Relay，不会在通话中切换。"
-                : "主机尚未共享 Relay 凭据，只能使用局域网。"), Ui.top(this, 4));
+        modeCard.addView(Ui.description(this, relayReady(activeHost)
+                ? "Relay 使用本机配置的自建／Cloudflare Relay 身份，不会在通话中切换。"
+                : new CloudRelayStore(this).configured()
+                ? "主机尚未接管本机 Relay 身份（或地址已变更）；请到「配对新设备」重新配对。"
+                : "尚未配置云端 Relay；请在上方保存地址并重新配对主机，否则只能使用局域网。"),
+                Ui.top(this, 4));
         LinearLayout modeRow = Ui.row(this);
         String modeValue = activeHost == null ? "auto" : activeHost.connectionMode;
         TextView auto = Ui.secondaryButton(this, "自动");
@@ -558,7 +603,7 @@ public final class MainActivity extends Activity {
         modeRow.addView(lan, Ui.weightEnd(this));
         TextView relay = Ui.secondaryButton(this, "Relay");
         relay.setTextColor("relay".equals(modeValue) ? Ui.ACCENT : Ui.TEXT);
-        relay.setEnabled(activeHost != null && activeHost.hasRelay());
+        relay.setEnabled(relayReady(activeHost));
         relay.setOnClickListener(ignored -> setConnectionMode("relay"));
         modeRow.addView(relay, Ui.weightStart(this));
         modeCard.addView(modeRow, Ui.top(this, 10));
@@ -575,6 +620,132 @@ public final class MainActivity extends Activity {
         reconnect.setOnClickListener(ignored -> restartConnection());
         service.addView(reconnect, Ui.top(this, 10));
         settingsPermissions.addView(service, Ui.top(this, 12));
+    }
+
+    private String relayDiagnosticText(CloudRelayStore cloud) {
+        if (!cloud.configured()) {
+            return "保存地址后会自动校验 Relay 服务并注册本机身份。";
+        }
+        long registered = cloud.registeredAt();
+        StringBuilder text = new StringBuilder("设备身份 ").append(cloud.deviceIdHint());
+        if (registered > 0) {
+            text.append(" · 最近注册 ")
+                    .append(DateTimeFormatter.ofPattern("MM-dd HH:mm")
+                            .withZone(ZoneId.systemDefault())
+                            .format(Instant.ofEpochMilli(registered)));
+        } else {
+            text.append(" · 尚未注册");
+        }
+        String error = cloud.lastError();
+        if (!error.isEmpty()) text.append("\n最近错误：").append(error);
+        return text.toString();
+    }
+
+    private void saveRelayAddress() {
+        if (relayUrlInput == null) return;
+        if (RemoteState.active != null) {
+            toast("通话中不能修改 Relay 地址");
+            return;
+        }
+        String raw = relayUrlInput.getText().toString();
+        relayUrlInput.setEnabled(false);
+        if (relaySelfTest != null) relaySelfTest.setText("正在保存、校验 Relay 并注册设备…");
+        new Thread(() -> {
+            String error = "";
+            String version = "";
+            try {
+                CloudRelayStore cloud = new CloudRelayStore(this);
+                cloud.saveUrl(raw);
+                version = cloud.healthVersion();
+                cloud.register();
+                // The host keeps the identity it received during pairing. A
+                // changed address or identity requires re-pairing, never a
+                // silent rewrite that would leave the host publishing into the
+                // old Relay.
+            } catch (Exception failure) {
+                error = relayMessage(failure);
+                new CloudRelayStore(this).recordError(error);
+            }
+            String finalError = error;
+            String finalVersion = version;
+            runOnUiThread(() -> {
+                if (relayUrlInput != null) {
+                    relayUrlInput.setEnabled(true);
+                    relayUrlInput.setText(new CloudRelayStore(this).relayUrl());
+                }
+                refreshSettings();
+                refreshDevices();
+                refreshHeader();
+                if (!finalError.isEmpty()) {
+                    toast("Relay 地址已保存，但注册失败：" + finalError);
+                } else {
+                    toast("Relay 已注册 · v" + finalVersion);
+                    if (hosts.active() != null) RemoteConnectionService.start(this);
+                }
+            });
+        }, "airsim-relay-save").start();
+    }
+
+    private void runCloudSelfTest() {
+        if (relaySelfTest == null) return;
+        relaySelfTest.setText("云端连接自检中…");
+        new Thread(() -> {
+            StringBuilder report = new StringBuilder();
+            CloudRelayStore cloud = new CloudRelayStore(this);
+            if (!cloud.configured()) {
+                report.append("✗ 配置 · 尚未保存 Relay 地址");
+            } else {
+                report.append("✓ 配置 · ").append(cloud.relayUrl())
+                        .append("\n  设备 ").append(cloud.deviceIdHint()).append('\n');
+                try {
+                    report.append("✓ Relay 服务 · v").append(cloud.healthVersion()).append('\n');
+                } catch (Exception failure) {
+                    report.append("✗ Relay 服务 · ").append(relayMessage(failure)).append('\n');
+                }
+                try {
+                    cloud.register();
+                    report.append("✓ 客户端注册 · Relay 已接受设备密钥\n");
+                } catch (Exception failure) {
+                    report.append("✗ 客户端注册 · ").append(relayMessage(failure)).append('\n');
+                }
+                RemoteHost host = hosts.active();
+                if (host == null) {
+                    report.append("· 主机 · 尚未配对\n");
+                } else if (!relayReady(host)) {
+                    report.append("✗ 主机 · 尚未接管本机云端注册（或地址已变更），请重新配对\n");
+                } else {
+                    try {
+                        JSONObject status = cloud.status();
+                        boolean online = status.optBoolean("cloud_online", false);
+                        report.append(online ? "✓" : "✗").append(" 主机心跳 · ")
+                                .append(online ? "150 秒内在线" : "无有效心跳")
+                                .append(" · active=")
+                                .append(status.optString("active_agent_id", "none"))
+                                .append('\n');
+                    } catch (Exception failure) {
+                        report.append("✗ 主机心跳 · ").append(relayMessage(failure)).append('\n');
+                    }
+                    try {
+                        RelayApi.EventBatch batch = RelayApi.events(
+                                cloud.relayUrl(), cloud.deviceId(), cloud.ensureSecret(), 0);
+                        report.append("✓ 事件队列 · cursor=").append(batch.cursor).append('\n');
+                    } catch (Exception failure) {
+                        report.append("✗ 事件队列 · ").append(relayMessage(failure)).append('\n');
+                    }
+                }
+                report.append("\n自检不改变连接模式，也不发起通话。");
+            }
+            String result = report.toString().trim();
+            runOnUiThread(() -> {
+                if (relaySelfTest != null) relaySelfTest.setText(result);
+            });
+        }, "airsim-relay-selftest").start();
+    }
+
+    private static String relayMessage(Exception failure) {
+        String message = failure.getMessage();
+        return message == null || message.isBlank()
+                ? failure.getClass().getSimpleName() : message;
     }
 
     private View permissionRow(String title, boolean granted, String detail, Runnable action) {
@@ -650,8 +821,15 @@ public final class MainActivity extends Activity {
         }, "airsim-dial").start();
     }
 
+    private boolean relayReady(RemoteHost host) {
+        // A legacy pairing stores the identity the host shared. Once the user
+        // configures a client-owned Relay, the host must have taken over that
+        // exact address during pairing.
+        return CloudRelayStore.isHostCurrent(this, host);
+    }
+
     private boolean shouldUseRelay(RemoteHost host) {
-        if (host == null || !host.hasRelay()) return false;
+        if (!relayReady(host)) return false;
         if (host.relayPreferred()) return true;
         if (host.lanPreferred()) return false;
         return RemoteState.connection != RemoteState.Connection.ONLINE
@@ -665,8 +843,10 @@ public final class MainActivity extends Activity {
             toast("通话中不能切换连接模式");
             return;
         }
-        if ("relay".equals(mode) && !host.hasRelay()) {
-            toast("主机未共享 Relay 凭据");
+        if ("relay".equals(mode) && !relayReady(host)) {
+            toast(new CloudRelayStore(this).configured()
+                    ? "主机尚未接管本机 Relay 身份（或地址已变更），请重新配对主机"
+                    : "请先在设置配置云端 Relay，并重新配对主机");
             return;
         }
         host.connectionMode = mode;
@@ -780,7 +960,7 @@ public final class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "0.1.2";
+            return "0.1.3";
         }
     }
 

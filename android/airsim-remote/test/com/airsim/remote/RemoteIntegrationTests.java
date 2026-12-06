@@ -24,6 +24,9 @@ public final class RemoteIntegrationTests {
             RemoteHost paired = PairingClient.pairManual("127.0.0.1", host.port(),
                     "123456", secret);
             if (!paired.usable()) throw new AssertionError("paired host is not usable");
+            if (paired.cloudLinked || paired.hasRelay()) {
+                throw new AssertionError("local-only pairing adopted Relay credentials");
+            }
             if (!"agent-test-1".equals(paired.agentId)) {
                 throw new AssertionError("unexpected agent id: " + paired.agentId);
             }
@@ -66,6 +69,29 @@ public final class RemoteIntegrationTests {
                     throw new AssertionError("unhelpful empty-response error: " + message);
                 }
             }
+            String cloudSecret = CloudIdentity.newSecret();
+            JSONObject cloudRegistration = CloudIdentity.registration(
+                    "https://relay.example.com/", cloudSecret);
+            String cloudVowlan = PairingCrypto.base64URL(PairingCrypto.randomSecret());
+            try (FakeHost cloudHost = new FakeHost("127.0.0.1", "654321", cloudVowlan)) {
+                RemoteHost cloudPaired = PairingClient.pairManual("127.0.0.1",
+                        cloudHost.port(), "654321", cloudVowlan, cloudRegistration);
+                if (!cloudPaired.cloudLinked || !cloudPaired.hasRelay()) {
+                    throw new AssertionError("cloud takeover did not link the client identity");
+                }
+                if (!"https://relay.example.com".equals(cloudPaired.relayUrl)) {
+                    throw new AssertionError("Relay URL was not canonicalized");
+                }
+                if (!CloudIdentity.deviceId(cloudSecret).equals(cloudPaired.relayDeviceId)) {
+                    throw new AssertionError("client device id was not used");
+                }
+                if (!cloudSecret.equals(cloudHost.lastRegistration.optString("device_secret"))) {
+                    throw new AssertionError("host did not persist the client registration");
+                }
+                if (!"android".equals(cloudHost.lastRegistration.optString("client_platform"))) {
+                    throw new AssertionError("host did not receive the Android client marker");
+                }
+            }
             System.out.println("AirSIM remote integration tests passed");
         }
     }
@@ -83,6 +109,7 @@ public final class RemoteIntegrationTests {
         private final String host;
         private volatile boolean running = true;
         private volatile byte[] secretBytes;
+        private volatile JSONObject lastRegistration;
         private volatile String callState = "idle";
         private volatile long revision = 7;
         private volatile boolean emptyStatus;
@@ -236,6 +263,7 @@ public final class RemoteIntegrationTests {
                         key, sessionId);
                 JSONObject registration = new JSONObject(
                         new String(plaintext, StandardCharsets.UTF_8));
+                lastRegistration = registration;
                 if (!registration.optBoolean("airsim_remote_client", false)) {
                     respond(socket, 400, "{\"error\":\"missing_remote_client_flag\"}");
                     return;
@@ -249,10 +277,14 @@ public final class RemoteIntegrationTests {
                 String proof = VoWLANAuth.sign(secretBytes,
                         "AIRSIM-DIRECT1\n" + sessionId + "\n" + clientKey + "\n" + AGENT
                                 + "\n" + port() + "\n" + pcmPort());
-                respond(socket, 200, new JSONObject()
+                JSONObject response = new JSONObject()
                         .put("configured", true).put("agent_id", AGENT)
                         .put("control_port", port()).put("pcm_port", pcmPort())
-                        .put("route_proof", proof).toString());
+                        .put("route_proof", proof);
+                if ("android".equals(registration.optString("client_platform", ""))) {
+                    response.put("cloud_takeover", true);
+                }
+                respond(socket, 200, response.toString());
                 return;
             }
             String nonce = headers.get("x-airsim-vowlan-nonce");

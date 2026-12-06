@@ -72,9 +72,10 @@ public final class RemoteConnectionService extends Service {
                 continue;
             }
             if (host.relayPreferred()) {
-                if (!host.hasRelay()) {
-                    RemoteState.setOffline("Relay 尚未配置");
-                    updateStatus("AirSIM Relay 未配置", "主机没有可共享的云端凭据");
+                if (!relayReady(host)) {
+                    RemoteState.setOffline("Relay 需要重新配对");
+                    updateStatus("AirSIM Relay 需要重新配对",
+                            "请先在设置配置 Relay，再与主机重新配对");
                     sleep(3_000);
                     continue;
                 }
@@ -159,7 +160,7 @@ public final class RemoteConnectionService extends Service {
                     CallNotifier.clearIncoming(this, notifiedCallId);
                     notifiedCallId = "";
                 }
-                if (host.hasRelay() && !host.lanPreferred() && RemoteState.active == null) {
+                if (relayReady(host) && !host.lanPreferred() && RemoteState.active == null) {
                     try {
                         relayLoop(host);
                     } catch (Exception relayError) {
@@ -181,13 +182,36 @@ public final class RemoteConnectionService extends Service {
         sleep(3_000);
     }
 
+    private boolean relayReady(RemoteHost host) {
+        return CloudRelayStore.isHostCurrent(this, host);
+    }
+
     private void relayLoop(RemoteHost host) throws Exception {
+        CloudRelayStore cloud = new CloudRelayStore(this);
+        boolean clientIdentity = cloud.configured()
+                && CloudRelayStore.isHostCurrent(this, host);
+        if (clientIdentity
+                && System.currentTimeMillis() - cloud.registeredAt() > 6 * 60 * 60 * 1000L) {
+            // Re-assert the client-owned identity after app updates, Worker
+            // storage loss or a long offline period. A failed attempt must not
+            // prevent an already-registered identity from polling.
+            try { cloud.register(); } catch (Exception ignored) {}
+        }
         RelayApi relay = new RelayApi(host);
         long cursor = 0;
         RemoteState.setRelayOnline(host, "Relay 在线");
         updateStatus("AirSIM Relay 已连接", host.displayName() + " · 公网中继");
         while (running && host.agentId.equals(hosts.activeId())) {
-            RelayApi.EventBatch batch = relay.events(cursor);
+            RelayApi.EventBatch batch;
+            try {
+                batch = relay.events(cursor);
+            } catch (RelayApi.RelayException error) {
+                if (error.status != 401 || !clientIdentity) throw error;
+                // The Relay lost or rejected the record; re-register once and
+                // retry the same cursor instead of dropping live events.
+                cloud.register();
+                batch = relay.events(cursor);
+            }
             cursor = batch.cursor;
             if (batch.events.isEmpty()) {
                 sleep(800);

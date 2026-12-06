@@ -17,12 +17,17 @@ mkdir -p "$OUT"
   "$ROOT/src/com/airsim/remote/VoWLANAuth.java" \
   "$ROOT/src/com/airsim/remote/RemoteHost.java" \
   "$ROOT/src/com/airsim/remote/AirSIMApi.java" \
+  "$ROOT/src/com/airsim/remote/RelayApi.java" \
+  "$ROOT/src/com/airsim/remote/CloudIdentity.java" \
   "$ROOT/src/com/airsim/remote/PairingClient.java" \
   "$ROOT/test/com/airsim/remote/RemoteProtocolTests.java" \
   "$ROOT/test/com/airsim/remote/RemoteIntegrationTests.java" \
+  "$ROOT/test/com/airsim/remote/CloudIdentityTests.java" \
   "$ROOT/test/com/airsim/remote/FakeHostMain.java"
 "$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
   com.airsim.remote.RemoteProtocolTests
+"$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
+  com.airsim.remote.CloudIdentityTests
 "$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
   com.airsim.remote.RemoteIntegrationTests
 

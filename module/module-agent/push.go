@@ -19,7 +19,9 @@ import (
 	"time"
 )
 
-// pushRegistration is written by the paired iPhone over the private USB link.
+// pushRegistration is written by the paired iPhone or Android remote client
+// over the private Android control link. Both own the same cloud identity; the
+// Android client sets client_platform=android and has no APNs tokens.
 // APNs provider credentials never live on the phone or the module; the HTTPS
 // relay is the only component that owns the Apple .p8 key.
 type pushRegistration struct {
@@ -27,6 +29,8 @@ type pushRegistration struct {
 	relayEpoch                   uint64   // runtime-only operation generation
 	CloudEnabled                 *bool    `json:"cloud_enabled,omitempty"`
 	LocalMode                    bool     `json:"local_mode,omitempty"`
+	AirSIMRemoteClient           bool     `json:"airsim_remote_client,omitempty"`
+	ClientPlatform               string   `json:"client_platform,omitempty"`
 	DeviceID                     string   `json:"device_id"`
 	DeviceSecret                 string   `json:"device_secret"`
 	VoIPToken                    string   `json:"voip_token,omitempty"`
@@ -54,6 +58,7 @@ type pushStatus struct {
 	Configured       bool   `json:"configured"`
 	CallPushReady    bool   `json:"call_push_ready"`
 	MessagePushReady bool   `json:"message_push_ready"`
+	ClientPlatform   string `json:"client_platform,omitempty"`
 	DeviceID         string `json:"device_id,omitempty"`
 	Environment      string `json:"environment,omitempty"`
 	RelayURL         string `json:"relay_url,omitempty"`
@@ -314,7 +319,13 @@ func validatePushRegistration(registration pushRegistration) error {
 	if len(registration.DeviceSecret) < 16 || len(registration.DeviceSecret) > 512 {
 		return errors.New("device_secret 无效")
 	}
-	if registration.VoIPToken == "" && registration.AlertToken == "" && registration.WatchVoIPToken == "" && registration.LiveActivityPushToStartToken == "" {
+	androidClient := registration.ClientPlatform == "android"
+	if registration.ClientPlatform != "" && !androidClient {
+		return errors.New("client_platform 无效")
+	}
+	// The Android remote client owns the same cloud identity as the iPhone
+	// but has no APNs; it consumes /v1/client/events by polling.
+	if !androidClient && registration.VoIPToken == "" && registration.AlertToken == "" && registration.WatchVoIPToken == "" && registration.LiveActivityPushToStartToken == "" {
 		return errors.New("至少需要一个 APNs token")
 	}
 	if !validOptionalPushToken(registration.VoIPToken) {
@@ -475,11 +486,14 @@ func (p *pushManager) status() pushStatus {
 	defer p.mu.Unlock()
 	cloudEnabled := p.cloudEnabledLocked()
 	baseReady := cloudEnabled && p.config.DeviceID != "" && p.config.RelayURL != ""
+	androidClient := p.config.ClientPlatform == "android"
 	return pushStatus{
-		CloudEnabled:     cloudEnabled,
-		Configured:       p.config.LocalMode || baseReady && (p.config.VoIPToken != "" || p.config.AlertToken != "" || p.config.WatchVoIPToken != ""),
-		CallPushReady:    baseReady && (p.config.VoIPToken != "" || p.config.WatchVoIPToken != ""),
-		MessagePushReady: baseReady && p.config.AlertToken != "",
+		CloudEnabled: cloudEnabled,
+		Configured: p.config.LocalMode || baseReady && (androidClient ||
+			p.config.VoIPToken != "" || p.config.AlertToken != "" || p.config.WatchVoIPToken != ""),
+		CallPushReady:    baseReady && (androidClient || p.config.VoIPToken != "" || p.config.WatchVoIPToken != ""),
+		MessagePushReady: baseReady && (androidClient || p.config.AlertToken != ""),
+		ClientPlatform:   p.config.ClientPlatform,
 		DeviceID:         p.config.DeviceID,
 		Environment:      p.config.Environment,
 		RelayURL:         p.config.RelayURL,
@@ -518,7 +532,9 @@ func (p *pushManager) sendIncoming(call callRecord, now time.Time) (bool, error)
 	}
 	p.mu.Lock()
 	registration := p.config
-	if !p.cloudEnabledLocked() || registration.RelayURL == "" || (registration.VoIPToken == "" && registration.WatchVoIPToken == "") {
+	if !p.cloudEnabledLocked() || registration.RelayURL == "" ||
+		(registration.VoIPToken == "" && registration.WatchVoIPToken == "" &&
+			registration.ClientPlatform != "android") {
 		p.mu.Unlock()
 		return false, nil
 	}
@@ -603,7 +619,8 @@ func (p *pushManager) sendSMS(message smsMessage) (bool, error) {
 	}
 	p.mu.Lock()
 	registration := p.config
-	if !p.cloudEnabledLocked() || registration.RelayURL == "" || registration.AlertToken == "" ||
+	if !p.cloudEnabledLocked() || registration.RelayURL == "" ||
+		(registration.AlertToken == "" && registration.ClientPlatform != "android") ||
 		p.smsDelivered[message.DeliveryID] || p.smsInFlight[message.DeliveryID] {
 		p.mu.Unlock()
 		return false, nil
@@ -650,7 +667,8 @@ func (p *pushManager) sendCallOwner(callID, callUUID, owner, phase string) error
 	cloudEnabled := p.cloudEnabledLocked()
 	generation := p.lastGeneration
 	p.mu.Unlock()
-	if !cloudEnabled || registration.RelayURL == "" || registration.AlertToken == "" {
+	if !cloudEnabled || registration.RelayURL == "" ||
+		(registration.AlertToken == "" && registration.ClientPlatform != "android") {
 		return nil
 	}
 	return p.postJSON(client, registration.RelayURL+"/v1/events/call-owner", callOwnerPushEvent{

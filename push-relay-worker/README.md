@@ -42,13 +42,15 @@
 
 当前后端包含：
 
-- `POST /v1/devices/register`：iPhone/Watch/APNs token 自注册。
+- `POST /v1/devices/register`：iPhone/Watch/APNs token 自注册；Android 远程客户端
+  （`client_platform=android`，bundle 默认 `com.airsim.remote`）可以不带 APNs token
+  注册自己的身份。
 - `POST /v1/live-activities/register`：Live Activity update token 注册。
 - `POST /v1/events/call`、`/call-owner`、`/call-state`、`/sms`：来电、通话状态和短信事件。
+  Android 客户端身份只写入 `/v1/client/events`，跳过 APNs。
 - `POST /v1/events/heartbeat`、`/v1/devices/status`：Agent 心跳和设备状态。
 - `/v1/commands/*`、`/v1/calls/:uuid/actions*`：设备命令与通话动作。
-- `POST /v1/client/events`：Android 远程客户端事件队列；来电、短信和通话状态在发送
-  iPhone APNs 的同时写入，按设备身份认证和游标拉取。
+- `POST /v1/client/events`：Android 远程客户端事件队列；按设备身份认证和游标拉取。
 - `/v1/calls/:uuid/connect`、`/v1/devices/:deviceID/commands/connect`：已认证 WebSocket。
 - `GET /healthz`、`GET /dashboard`：健康检查和运维界面。
 
@@ -161,6 +163,8 @@ cp wrangler.example.toml wrangler.toml
 APNS_TEAM_ID = "YOUR_APPLE_TEAM_ID"
 APNS_KEY_ID = "YOUR_APNS_KEY_ID"
 ALLOWED_BUNDLE_ID = "org.example.airsim"
+# 可选；留空/不设置时默认 com.airsim.remote，不能设置为空字符串
+# ALLOWED_ANDROID_BUNDLE_ID = "com.airsim.remote"
 WEBRTC_TRANSPORT_READY = "false"
 WEBRTC_ROLLOUT_PERCENT = "0"
 

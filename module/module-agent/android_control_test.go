@@ -101,6 +101,54 @@ func TestAndroidPairRegistrationStoresValidatedPushIdentityWithoutEchoingSecrets
 	}
 }
 
+func TestAndroidPairRegistrationAcceptsTokenlessAndroidRelayClient(t *testing.T) {
+	a := testAndroidAgent("secret-value")
+	a.push = newPushManager(filepath.Join(t.TempDir(), "push.json"))
+	a.pairRegistrationSync = func() {}
+	handler := a.routes(testLogger())
+	registration := `{
+		"cloud_enabled":true,"airsim_remote_client":true,"client_platform":"android",
+		"device_id":"android-remote-12345678",
+		"device_secret":"0123456789abcdef0123456789abcdef",
+		"bundle_id":"com.airsim.remote","environment":"production",
+		"relay_url":"https://push.example.com","media_transport":"legacy_pcm"
+	}`
+	request := httptest.NewRequest(http.MethodPost, "/api/android/pair/register", strings.NewReader(registration))
+	request.RemoteAddr = "10.185.5.63:41000"
+	request.Header.Set("Authorization", "Bearer secret-value")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("tokenless Android registration status=%d body=%s", response.Code, response.Body.String())
+	}
+	status := a.push.status()
+	if !status.Configured || !status.CallPushReady || !status.MessagePushReady ||
+		status.ClientPlatform != "android" {
+		t.Fatalf("tokenless Android registration was not stored: %#v", status)
+	}
+}
+
+func TestAndroidPairRegistrationRejectsTokenlessIOSClient(t *testing.T) {
+	a := testAndroidAgent("secret-value")
+	a.push = newPushManager(filepath.Join(t.TempDir(), "push.json"))
+	a.pairRegistrationSync = func() {}
+	handler := a.routes(testLogger())
+	registration := `{
+		"cloud_enabled":true,"device_id":"iphone-air-12345678",
+		"device_secret":"0123456789abcdef0123456789abcdef",
+		"bundle_id":"com.example.airsim","environment":"production",
+		"relay_url":"https://push.example.com"
+	}`
+	request := httptest.NewRequest(http.MethodPost, "/api/android/pair/register", strings.NewReader(registration))
+	request.RemoteAddr = "10.185.5.63:41000"
+	request.Header.Set("Authorization", "Bearer secret-value")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || a.push.status().Configured {
+		t.Fatalf("tokenless iOS registration status=%d configured=%v", response.Code, a.push.status().Configured)
+	}
+}
+
 func TestAndroidPairRegistrationRejectsInvalidIdentity(t *testing.T) {
 	a := testAndroidAgent("secret-value")
 	a.push = newPushManager(filepath.Join(t.TempDir(), "push.json"))

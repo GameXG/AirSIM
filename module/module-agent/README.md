@@ -43,6 +43,8 @@ AIRSIM_ANDROID_CONTROL_TOKEN_FILE=/var/lib/airsim/control.token
 
 Agent 不硬编码公网域名；它使用 iPhone 配对注册中下发的 `relay_url`。维护者 `com.eric3u.airsim` 构建使用 `https://airsim-push.remotepilot.site`，而 DJOneHub 继续使用 `https://push.remotepilot.site`。两套 Worker、KV、Durable Objects、设备身份和命令/媒体会话相互隔离，AirSIM Agent 不得连接 DJOneHub Relay。
 
+Android 远程客户端走同一条 `/api/android/pair/register` 路径，但注册带 `client_platform=android` 且可以没有 APNs token。Agent 只使用该身份上报心跳、来电、短信和通话状态，由客户端轮询 `/v1/client/events`；不会向 APNs 发送推送。
+
 重新签名的部署者必须配置自己的 Relay 地址、`ALLOWED_BUNDLE_ID` 和 APNs 凭据。Relay `/healthz` 成功只证明 Worker 可访问；还要分别验证设备注册、Agent 心跳、命令拉取、APNs 和媒体 WebSocket。
 
 ## 启动验证

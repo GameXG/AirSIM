@@ -1,5 +1,8 @@
 # AirSIM Android 远程客户端 0.1.2 测试版（Relay）
 
+> 历史记录：该版本复用主机云端身份，已被
+> [`0.1.3`](airsim-remote-0.1.3-test1.md) 的自有 Relay 身份与配对接管取代。
+
 日期：2026-12-04。仅发布 `AirSIM.apk`，不随本次发布主机 APK、Worker 或 Linux Agent。
 
 ## 本版能力

@@ -1703,16 +1703,22 @@ public final class MainActivity extends Activity {
         boolean messages = result.optBoolean("message_push_ready", false);
         String relay = result.optString("relay_url", "");
         String lastError = result.optString("last_error", "");
+        boolean androidClient = "android".equals(result.optString("client_platform", "ios"));
         cloudEnabled = enabled;
         cloudRelayConfigured = enabled && result.optBoolean("configured", false) && !relay.isEmpty();
         cloudLastError = DebugRedactor.sanitize(lastError);
         pushConfigured = enabled && calls && messages;
-        pushDetail = !enabled ? "云端已关闭" : pushConfigured ? "推送已配置" : "配置不完整";
-        pushDiagnostic = "云端开关：" + (enabled ? "开启" : "关闭")
-                + "\n来电 Push：" + (calls ? "已配置" : "未就绪")
-                + " · 短信 Push：" + (messages ? "已配置" : "未就绪")
+        pushDetail = !enabled ? "云端已关闭"
+                : androidClient ? "Android 客户端已接管"
+                : pushConfigured ? "推送已配置" : "配置不完整";
+        pushDiagnostic = "云端客户端：" + (androidClient
+                        ? "Android 远程客户端（Relay 事件轮询，不使用 APNs）"
+                        : "iPhone（APNs）")
+                + "\n云端开关：" + (enabled ? "开启" : "关闭")
+                + "\n来电：" + (calls ? "已配置" : "未就绪")
+                + " · 短信：" + (messages ? "已配置" : "未就绪")
                 + "\nRelay：" + (relay.isEmpty() ? "未配置" : relay)
-                + "\nAPNs 环境：" + result.optString("environment", "未知")
+                + (androidClient ? "" : "\nAPNs 环境：" + result.optString("environment", "未知"))
                 + " · WAN：" + result.optString("wan_interface", "未检测到")
                 + (lastError.isEmpty() ? "" : "\n最近错误：" + DebugRedactor.sanitize(lastError))
                 + "\n注意：已配置不等于公网 Relay 已验证可达。";

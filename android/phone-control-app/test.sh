@@ -39,13 +39,22 @@ assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
   'remote Android clients must be distinguishable from iPhone/Relay registration'
 assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
   'pairing_remote_client_saved' \
-  'remote Android pairing must not replace the existing host registration'
+  'legacy/local-only remote Android pairing must not replace the existing host registration'
+assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
+  'pairing_remote_client_cloud_takeover' \
+  'a cloud-enabled Android client must take over the host cloud registration like the iPhone'
+assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
+  'cloud_takeover' \
+  'the client must receive explicit takeover confirmation before relying on Relay'
+assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
+  'saveRegistration(registration.toString())' \
+  'takeover pairing must persist the client identity for host heartbeats and events'
 assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
   'pairing_remote_client_relay_shared' \
-  'remote Android pairing must share the existing self-hosted Relay identity'
+  'legacy remote Android pairing must keep sharing the existing Relay identity'
 assert_contains "$ROOT/src/com/airsim/phonecontrol/PairingServer.java" \
   'response.put("relay"' \
-  'the encrypted pairing response must carry optional Relay credentials'
+  'the encrypted pairing response must carry optional legacy Relay credentials'
 
 assert_contains "$ROOT/AndroidManifest.xml" \
   'android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING' \

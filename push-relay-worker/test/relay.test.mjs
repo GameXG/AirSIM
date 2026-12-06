@@ -1675,6 +1675,99 @@ test("registration is pinned to the signed app bundle", () => {
   assert.equal(validateRegistration({ ...registration, bundle_id: "com.attacker.app" }, "com.example.airsim"), "bundle id is not allowed");
 });
 
+const androidClientRegistration = {
+  device_id: "android-remote-client",
+  device_secret: "r".repeat(32),
+  voip_token: "",
+  alert_token: "",
+  watch_voip_token: "",
+  live_activity_push_to_start_token: "",
+  client_platform: "android",
+  bundle_id: "com.airsim.remote",
+  environment: "production",
+  relay_url: "https://push.airsim.example",
+  media_transport: "legacy_pcm",
+  app_media_capabilities: ["legacy_pcm"],
+  force_legacy_pcm: true,
+};
+
+test("tokenless Android client registration owns a cloud identity", async () => {
+  const env = testEnvironment();
+  const response = await worker.fetch(post("/v1/devices/register", androidClientRegistration), env);
+  assert.equal(response.status, 200);
+  const stored = JSON.parse(await env.DEVICES.get("device:android-remote-client"));
+  assert.equal(stored.client_platform, "android");
+  assert.equal(stored.voip_token, "");
+  assert.equal(stored.alert_token, "");
+  // A tokenless iOS registration is still rejected.
+  assert.equal(
+    validateRegistration({ ...registration, voip_token: "", alert_token: "", watch_voip_token: "", live_activity_push_to_start_token: "" }, "com.example.airsim"),
+    "at least one APNs token is required",
+  );
+  // Android clients cannot use the iOS bundle id and vice versa.
+  assert.equal(
+    validateRegistration({ ...androidClientRegistration, bundle_id: "com.example.airsim" }, "com.example.airsim"),
+    "bundle id is not allowed",
+  );
+  assert.equal(
+    validateRegistration({ ...registration, client_platform: "android" }, "com.example.airsim"),
+    "bundle id is not allowed",
+  );
+});
+
+test("tokenless Android client receives events without APNs calls", async () => {
+  const env = testEnvironment();
+  env.COMMANDS = new MemoryCommandNamespace();
+  await worker.fetch(post("/v1/devices/register", androidClientRegistration), env);
+  const captured = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    captured.push({ url, options });
+    return new Response("", { status: 200 });
+  };
+  try {
+    const response = await worker.fetch(post("/v1/events/sms", {
+      event: "incoming_sms",
+      device_id: androidClientRegistration.device_id,
+      device_secret: androidClientRegistration.device_secret,
+      agent_id: "android-remote-test",
+      delivery_id: "android-client-sms-1",
+      sender: "+10086",
+      content: "tokenless client",
+      timestamp: new Date().toISOString(),
+    }), env);
+    assert.equal(response.status, 202);
+    const now = Date.now();
+    const call = await worker.fetch(post("/v2/events/call", {
+      event: "incoming_call",
+      device_id: androidClientRegistration.device_id,
+      device_secret: androidClientRegistration.device_secret,
+      agent_id: "android-remote-test",
+      call_id: "android-client-call-1",
+      call_uuid: "d9b59660-05bb-4ea8-9aeb-4505b35c93f9",
+      call_secret: "tokenless-call-secret-0123456789abcdef",
+      number: "10010",
+      issued_at: new Date(now).toISOString(),
+      expires_at: new Date(now + 60_000).toISOString(),
+    }), env);
+    assert.equal(call.status, 202);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(captured.length, 0);
+  const events = await worker.fetch(post("/v1/client/events", {
+    device_id: androidClientRegistration.device_id,
+    device_secret: androidClientRegistration.device_secret,
+    after: 0,
+  }), env);
+  const body = await events.json();
+  assert.ok(body.events.some((event) => event.event === "incoming_sms"
+    && event.delivery_id === "android-client-sms-1"));
+  assert.ok(body.events.some((event) => event.event === "incoming_call"
+    && event.call_uuid === "d9b59660-05bb-4ea8-9aeb-4505b35c93f9"
+    && event.call_secret));
+});
+
 test("provider JWT is ES256-shaped and names the Apple key", async () => {
   const env = testEnvironment();
   const token = await createProviderToken(env, Date.parse("2026-08-20T12:00:00Z"));

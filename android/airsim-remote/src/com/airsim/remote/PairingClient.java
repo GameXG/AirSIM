@@ -49,12 +49,27 @@ public final class PairingClient {
 
     public static RemoteHost pairManual(String host, int port, String code, String secret)
             throws Exception {
+        return pairManual(host, port, code, secret, null);
+    }
+
+    /**
+     * @param cloudRegistration the client-owned Relay registration that the
+     *                          host must persist, or {@code null} for an
+     *                          explicit local-only pairing.
+     */
+    public static RemoteHost pairManual(String host, int port, String code, String secret,
+                                        JSONObject cloudRegistration) throws Exception {
         SessionInfo info = fetchInfo(host, port);
-        return pair(host, port, info, code, secret);
+        return pair(host, port, info, code, secret, cloudRegistration);
     }
 
     public static RemoteHost pairDiscovered(Discovery discovery, String code, String secret)
             throws Exception {
+        return pairDiscovered(discovery, code, secret, null);
+    }
+
+    public static RemoteHost pairDiscovered(Discovery discovery, String code, String secret,
+                                            JSONObject cloudRegistration) throws Exception {
         long now = System.currentTimeMillis();
         if (discovery.expiresAtMillis > 0 && discovery.expiresAtMillis < now - 300_000L) {
             throw new IOException("配对窗口已过期，请在安卓端重新打开配对");
@@ -67,11 +82,12 @@ public final class PairingClient {
                 && !discovery.sessionId.equals(info.sessionId)) {
             throw new IOException("配对会话已变化，请重新扫描");
         }
-        return pair(discovery.host, discovery.port, info, code, secret);
+        return pair(discovery.host, discovery.port, info, code, secret, cloudRegistration);
     }
 
     private static RemoteHost pair(String host, int port, SessionInfo info,
-                                       String code, String secret) throws Exception {
+                                   String code, String secret,
+                                   JSONObject cloudRegistration) throws Exception {
         if (code == null || !code.matches("[0-9]{6}")) {
             throw new IllegalArgumentException("请输入 6 位配对码");
         }
@@ -81,11 +97,23 @@ public final class PairingClient {
         byte[] shared = PairingCrypto.sharedSecret(keyMaterial.privateRaw, info.serverPublicKey);
         byte[] key = PairingCrypto.deriveKey(shared, info.sessionId, code);
         String clientKey = PairingCrypto.base64URL(keyMaterial.publicRaw);
-        JSONObject registration = new JSONObject()
-                .put("cloud_enabled", false)
-                .put("local_mode", true)
-                .put("airsim_remote_client", true)
-                .put("vowlan_secret", secret);
+        JSONObject registration;
+        if (cloudRegistration == null) {
+            // Explicit local-only pairing: only the VoWLAN credential changes;
+            // the host keeps any existing iPhone/cloud registration.
+            registration = new JSONObject()
+                    .put("cloud_enabled", false)
+                    .put("local_mode", true)
+                    .put("airsim_remote_client", true);
+        } else {
+            // The Android client is the iPhone equivalent: it owns the Relay
+            // identity and the host must publish events under it.
+            registration = new JSONObject(cloudRegistration.toString())
+                    .put("cloud_enabled", true)
+                    .put("local_mode", false)
+                    .put("airsim_remote_client", true);
+        }
+        registration.put("vowlan_secret", secret);
         byte[] sealed = PairingCrypto.seal(
                 registration.toString().getBytes(StandardCharsets.UTF_8),
                 key, info.sessionId);
@@ -123,17 +151,22 @@ public final class PairingClient {
             throw new IOException("直连网关身份证明无效");
         }
         RemoteHost paired = new RemoteHost(agentId, host, controlPort, pcmPort, secret);
-        JSONObject relay = body.optJSONObject("relay");
-        if (relay != null) {
-            String relayURL = relay.optString("url", "").trim();
-            String relayDeviceID = relay.optString("device_id", "").trim();
-            String relayDeviceSecret = relay.optString("device_secret", "");
-            if (relayURL.startsWith("https://") && !relayDeviceID.isEmpty()
-                    && relayDeviceSecret.length() >= 16) {
-                paired.relayUrl = relayURL;
-                paired.relayDeviceId = relayDeviceID;
-                paired.relayDeviceSecret = relayDeviceSecret;
+        if (cloudRegistration != null) {
+            if (!body.optBoolean("cloud_takeover", false)) {
+                throw new IOException("主机未确认接管云端注册；请先更新安卓主机 APK，"
+                        + "或在配对页勾选“仅本地配对”");
             }
+            String relayURL = cloudRegistration.optString("relay_url", "").trim();
+            String relayDeviceID = cloudRegistration.optString("device_id", "").trim();
+            String relayDeviceSecret = cloudRegistration.optString("device_secret", "");
+            if (!relayURL.startsWith("https://") || relayDeviceID.isEmpty()
+                    || relayDeviceSecret.length() < 16) {
+                throw new IOException("客户端云端注册信息不完整");
+            }
+            paired.relayUrl = relayURL;
+            paired.relayDeviceId = relayDeviceID;
+            paired.relayDeviceSecret = relayDeviceSecret;
+            paired.cloudLinked = true;
         }
         long now = System.currentTimeMillis();
         paired.clockOffsetSeconds = (info.serverTimeMillis - now) / 1000L;
@@ -192,6 +225,10 @@ public final class PairingClient {
         if (status == 403) return "安卓端只允许私有局域网或 VPN 地址";
         if (status == 410) return "配对窗口已过期，请在安卓端重新打开";
         if (status == 404) return "对方不是 AirSIM 配对网关";
+        if (status == 409 && "remote_client_requires_standalone".equals(code)) {
+            return "主机版本不支持 Android 客户端云端接管；请更新主机，"
+                    + "或勾选“仅本地配对”";
+        }
         if (status == 400 || "invalid_session".equals(code)) return "配对会话无效，请重新扫描";
         return "配对失败（HTTP " + status + "）";
     }

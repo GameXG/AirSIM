@@ -150,11 +150,40 @@ public final class PairingServer implements Closeable {
             registration.put("android_model", android.os.Build.MODEL);
             registration.put("android_phone_number", AndroidAgentIdentity.phoneNumber(context));
             registration.put("android_agent_kind", RuntimeMode.isStandalone(context) ? "standalone" : "avf");
-            // A remote Android client is only adding a VoWLAN credential. It
-            // must not replace the host's existing iPhone/Relay registration.
+            // A remote Android client is the Android equivalent of the iPhone:
+            // it owns its own Relay identity and, when pairing with cloud
+            // enabled, takes over the host's single cloud registration. An old
+            // client or an explicit local-only pairing only adds a VoWLAN
+            // credential and must not touch the existing iPhone/Relay record.
             boolean remoteClient = registration.optBoolean("airsim_remote_client", false);
+            boolean cloudTakeover = remoteClient
+                    && "android".equals(registration.optString("client_platform", "").trim())
+                    && !registration.optBoolean("local_mode", false);
             String agentResponse;
-            if (remoteClient) {
+            if (cloudTakeover) {
+                // The client has already registered this exact identity with
+                // its configured Relay. The host stores the same registration
+                // so it publishes heartbeats, commands and events under the
+                // client's identity. Both Standalone and AVF hosts use the
+                // same iPhone registration path.
+                registration.remove("vowlan_secret");
+                if (RuntimeMode.isStandalone(context)) {
+                    JSONObject saved = new StandaloneAgentStore(context)
+                            .saveRegistration(registration.toString());
+                    ForwardingConfigStore.saveFromRegistration(context, saved);
+                    StandaloneAgentService.start(context);
+                } else {
+                    JSONObject stored = new JSONObject(new AgentClient(context)
+                            .registerPairing(registration.toString()));
+                    if (!stored.optBoolean("configured", false)) {
+                        throw new IllegalStateException("AVF Agent 未确认云端注册");
+                    }
+                }
+                agentResponse = new JSONObject().put("configured", true)
+                        .put("remote_client", true)
+                        .put("cloud_takeover", true).toString();
+                BridgeLog.info("pairing_remote_client_cloud_takeover");
+            } else if (remoteClient) {
                 agentResponse = new JSONObject().put("configured", true)
                         .put("remote_client", true).toString();
                 BridgeLog.info("pairing_remote_client_saved");
@@ -166,11 +195,10 @@ public final class PairingServer implements Closeable {
             }
             JSONObject response = new JSONObject(agentResponse)
                     .put("agent_id", AndroidAgentIdentity.agentID(context));
-            if (remoteClient) {
-                // The paired Android client may fall back to the same self-hosted
-                // Relay when it is outside the LAN. Share only the existing cloud
-                // identity over this encrypted pairing channel; never create a
-                // second registration that could replace the iPhone/Relay record.
+            if (remoteClient && !cloudTakeover) {
+                // Legacy remote clients did not own a Relay identity. Keep
+                // sharing the existing cloud identity for them; a takeover
+                // client already knows its own registration.
                 JSONObject cloud = new StandaloneAgentStore(context).registration();
                 if (cloud != null && !cloud.optBoolean("local_mode", false)
                         && cloud.optBoolean("cloud_enabled", true)) {

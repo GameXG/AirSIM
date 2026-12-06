@@ -8,10 +8,13 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import org.json.JSONObject;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -24,6 +27,7 @@ public final class PairingActivity extends Activity {
     private EditText hostInput;
     private EditText portInput;
     private EditText codeInput;
+    private CheckBox localOnly;
     private TextView status;
     private TextView pairButton;
     private LinearLayout discoveredContainer;
@@ -81,6 +85,17 @@ public final class PairingActivity extends Activity {
         codeInput = Ui.input(this, "六位配对码", InputType.TYPE_CLASS_NUMBER);
         codeInput.setSingleLine(true);
         manual.addView(codeInput, Ui.top(this, 8));
+        localOnly = new CheckBox(this);
+        localOnly.setText("仅本地配对（不写入云端 Relay）");
+        localOnly.setTextColor(Ui.TEXT);
+        localOnly.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT));
+        // Cloud pairing is the default when a Relay is configured, matching the
+        // iPhone; without a Relay the only usable path is local.
+        localOnly.setChecked(!new CloudRelayStore(this).configured());
+        manual.addView(localOnly, Ui.top(this, 8));
+        manual.addView(Ui.description(this, "云端配对会把本机的 Relay 身份交给主机，"
+                + "替换主机原有的 iPhone 云端注册；之后 iPhone 需重新配对才能恢复。"),
+                Ui.top(this, 4));
         pairButton = Ui.primaryButton(this, "加密配对", Ui.ACCENT);
         pairButton.setTextColor(Ui.BG);
         pairButton.setOnClickListener(ignored -> pair());
@@ -114,19 +129,40 @@ public final class PairingActivity extends Activity {
             toast("请输入有效的安卓地址和端口");
             return;
         }
+        JSONObject cloudRegistration;
+        try {
+            cloudRegistration = localOnly.isChecked()
+                    ? null : new CloudRelayStore(this).registration();
+        } catch (Exception invalid) {
+            toast(invalid.getMessage() == null ? "云端 Relay 未配置" : invalid.getMessage());
+            return;
+        }
+        if (!localOnly.isChecked() && cloudRegistration == null) {
+            toast("请先在设置配置云端 Relay，或勾选仅本地配对");
+            return;
+        }
         String secret = PairingCrypto.base64URL(PairingCrypto.randomSecret());
         PairingClient.Discovery target = selected;
         if (target == null || !host.equals(target.host) || port != target.port) target = null;
         PairingClient.Discovery finalTarget = target;
+        JSONObject finalCloudRegistration = cloudRegistration;
         pairing = true;
-        setBusy(true, "正在与安卓手机完成加密配对…");
+        setBusy(true, finalCloudRegistration == null
+                ? "正在与安卓手机完成本地加密配对…" : "正在配对并接管主机云端注册…");
         new Thread(() -> {
             String error = "";
             RemoteHost paired = null;
             try {
+                if (finalCloudRegistration != null) {
+                    // Relay must know this identity before the host starts
+                    // publishing heartbeats and events under it.
+                    new CloudRelayStore(this).register();
+                }
                 paired = finalTarget == null
-                        ? PairingClient.pairManual(host, port, code, secret)
-                        : PairingClient.pairDiscovered(finalTarget, code, secret);
+                        ? PairingClient.pairManual(host, port, code, secret,
+                                finalCloudRegistration)
+                        : PairingClient.pairDiscovered(finalTarget, code, secret,
+                                finalCloudRegistration);
             } catch (Exception failure) {
                 error = failure.getMessage() == null ? "配对失败" : failure.getMessage();
             }

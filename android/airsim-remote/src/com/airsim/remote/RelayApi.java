@@ -187,6 +187,58 @@ public final class RelayApi {
     }
 
     private JSONObject post(String path, JSONObject body, int timeoutMs) throws Exception {
+        return postTo(baseUrl, path, body, timeoutMs);
+    }
+
+    /** One-shot registration for the client-owned Android identity. */
+    public static JSONObject register(String baseUrl, JSONObject registration) throws Exception {
+        String base = baseUrl.replaceAll("/+$", "");
+        JSONObject response = postTo(base, "/v1/devices/register", registration, 8_000);
+        if (!response.optBoolean("registered", false)) {
+            throw new RelayException(200, "Relay 未确认设备注册");
+        }
+        return response;
+    }
+
+    /** Verifies the service identity before trusting a Relay address. */
+    public static String healthVersion(String baseUrl) throws Exception {
+        String base = baseUrl.replaceAll("/+$", "");
+        JSONObject response = getFrom(base, "/healthz", 8_000);
+        if (!"airsim-push-relay".equals(response.optString("service", ""))) {
+            throw new RelayException(200, "该地址不是 AirSIM Relay");
+        }
+        return response.optString("version", "未知版本");
+    }
+
+    public static JSONObject status(String baseUrl, String deviceId, String deviceSecret)
+            throws Exception {
+        JSONObject body = new JSONObject()
+                .put("device_id", deviceId)
+                .put("device_secret", deviceSecret);
+        return postTo(baseUrl.replaceAll("/+$", ""), "/v1/devices/status", body, 8_000);
+    }
+
+    public static EventBatch events(String baseUrl, String deviceId, String deviceSecret,
+                                    long after) throws Exception {
+        JSONObject body = new JSONObject()
+                .put("device_id", deviceId)
+                .put("device_secret", deviceSecret)
+                .put("after", after);
+        JSONObject response = postTo(baseUrl.replaceAll("/+$", ""),
+                "/v1/client/events", body, 8_000);
+        List<JSONObject> values = new ArrayList<>();
+        JSONArray array = response.optJSONArray("events");
+        if (array != null) {
+            for (int index = 0; index < array.length(); index++) {
+                JSONObject item = array.optJSONObject(index);
+                if (item != null) values.add(item);
+            }
+        }
+        return new EventBatch(values, response.optLong("cursor", after));
+    }
+
+    private static JSONObject postTo(String baseUrl, String path, JSONObject body,
+                                     int timeoutMs) throws Exception {
         URL url = URI.create(baseUrl + path).toURL();
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         try {
@@ -223,6 +275,27 @@ public final class RelayApi {
             } catch (Exception error) {
                 throw new RelayException(status, "Relay 响应格式错误：" + error.getMessage());
             }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static JSONObject getFrom(String baseUrl, String path, int timeoutMs) throws Exception {
+        URL url = URI.create(baseUrl + path).toURL();
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        try {
+            connection.setRequestMethod("GET");
+            connection.setConnectTimeout(timeoutMs);
+            connection.setReadTimeout(timeoutMs);
+            connection.setRequestProperty("Accept", "application/json");
+            int status = connection.getResponseCode();
+            InputStream input = status >= 200 && status < 300
+                    ? connection.getInputStream() : connection.getErrorStream();
+            String responseBody = read(input);
+            if (status < 200 || status >= 300) {
+                throw new RelayException(status, "Relay HTTP " + status);
+            }
+            return responseBody.isBlank() ? new JSONObject() : new JSONObject(responseBody);
         } finally {
             connection.disconnect();
         }

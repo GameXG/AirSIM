@@ -20,6 +20,9 @@ crons = ["17 4 * * *"]
 APNS_TEAM_ID = "REPLACE_WITH_APPLE_TEAM_ID"
 APNS_KEY_ID = "REPLACE_WITH_APNS_KEY_ID"
 ALLOWED_BUNDLE_ID = "com.example.airsim"
+# Optional: Android remote client registration bundle. Leave unset to use
+# "com.airsim.remote"; never set it to an empty string.
+# ALLOWED_ANDROID_BUNDLE_ID = "com.airsim.remote"
 WEBRTC_TRANSPORT_READY = "false"
 WEBRTC_ROLLOUT_PERCENT = "0"
 

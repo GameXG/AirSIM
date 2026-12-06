@@ -30,6 +30,9 @@ export { AgentStatusRegistry } from "./status-store.mjs";
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_APNS_PAYLOAD_BYTES = 4096;
 const TOKEN_PATTERN = /^[0-9a-f]{16,512}$/i;
+// The Android remote client impersonates the iPhone role but has no APNs.
+// It registers the same way, with a dedicated bundle id and no push tokens.
+const ANDROID_CLIENT_BUNDLE_ID = "com.airsim.remote";
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const encoder = new TextEncoder();
 const MEDIA_CLIENT_ROLES = new Set(["watch", "iphone"]);
@@ -1208,7 +1211,11 @@ function callControlReceipt(status, control) {
 
 async function registerDevice(request, env) {
   const device = await readJSON(request);
-  const validationError = validateRegistration(device, env.ALLOWED_BUNDLE_ID);
+  const validationError = validateRegistration(
+    device,
+    env.ALLOWED_BUNDLE_ID,
+    env.ALLOWED_ANDROID_BUNDLE_ID,
+  );
   if (validationError) return jsonResponse(400, { error: validationError });
 
   const secretHash = await sha256Hex(device.device_secret);
@@ -1220,6 +1227,7 @@ async function registerDevice(request, env) {
   const record = {
     device_id: device.device_id.trim(),
     secret_hash: secretHash,
+    client_platform: device.client_platform === "android" ? "android" : "ios",
     voip_token: (device.voip_token || "").toLowerCase(),
     alert_token: (device.alert_token || "").toLowerCase(),
     watch_voip_token: (device.watch_voip_token || "").toLowerCase(),
@@ -1281,7 +1289,8 @@ async function receiveCall(request, env) {
   const authenticated = await authenticate(call, env);
   if (authenticated.response) return authenticated.response;
   const agentID = routingV2(request) ? parseAgentID(call.agent_id) : null;
-  if (!authenticated.device.voip_token && !authenticated.device.watch_voip_token) {
+  const androidClient = authenticated.device.client_platform === "android";
+  if (!androidClient && !authenticated.device.voip_token && !authenticated.device.watch_voip_token) {
     return jsonResponse(409, { error: "VoIP token unavailable" });
   }
 
@@ -1380,6 +1389,13 @@ async function receiveCall(request, env) {
     event_key: `call:${call.call_uuid.toLowerCase()}:ringing:${generation}`,
     direction: "incoming",
   });
+  if (androidClient) {
+    await recordDashboardEvent(env, {
+      type: "call", device_id: authenticated.device.device_id, status: "delivered",
+      channel: "android_client", environment: authenticated.device.environment,
+    });
+    return jsonResponse(202, { pushed: false, client_event: true });
+  }
 
   let voipPushed = false;
   let watchPushed = false;
@@ -1525,7 +1541,8 @@ async function receiveSMS(request, env) {
   const message = await readJSON(request);
   const authenticated = await authenticate(message, env);
   if (authenticated.response) return authenticated.response;
-  if (!authenticated.device.alert_token) {
+  const androidClient = authenticated.device.client_platform === "android";
+  if (!androidClient && !authenticated.device.alert_token) {
     return jsonResponse(409, { error: "alert token unavailable" });
   }
 
@@ -1579,6 +1596,13 @@ async function receiveSMS(request, env) {
       content: message.content,
       timestamp: deliveryTimestamp,
     });
+  }
+  if (androidClient) {
+    await recordDashboardEvent(env, {
+      type: "sms", device_id: authenticated.device.device_id, status: "delivered",
+      channel: "android_client", environment: authenticated.device.environment,
+    });
+    return jsonResponse(202, { pushed: false, client_event: !encrypted });
   }
 
   const payload = encryptedPayload || fittedSMSPayload(message.content, (content, truncated) => ({
@@ -1728,7 +1752,8 @@ async function receiveCallOwner(request, env) {
   const event = await readJSON(request);
   const authenticated = await authenticate(event, env);
   if (authenticated.response) return authenticated.response;
-  if (!authenticated.device.alert_token) {
+  const androidClient = authenticated.device.client_platform === "android";
+  if (!androidClient && !authenticated.device.alert_token) {
     return jsonResponse(409, { error: "alert token unavailable" });
   }
   if (event.event !== "call_owner" || !nonEmpty(event.call_id) ||
@@ -1738,6 +1763,10 @@ async function receiveCallOwner(request, env) {
   }
   const dedupeKey = `dedupe:owner:${authenticated.device.device_id}:${event.call_uuid}:${event.phase}`;
   if (await readRelayState(env, dedupeKey)) return jsonResponse(202, { duplicate: true });
+  if (androidClient) {
+    await writeRelayState(env, dedupeKey, "1", 180);
+    return jsonResponse(202, { pushed: false, client_event: false });
+  }
 
   const payload = {
     aps: { "content-available": 1 },
@@ -2036,6 +2065,11 @@ async function authenticate(event, env) {
 }
 
 export async function sendAPNs(env, device, token, options) {
+  // Tokenless Android client registrations share the cloud identity but have
+  // no APNs surface; their events are delivered through /v1/client/events.
+  // Keep the legacy iOS behavior for a missing Watch/Live Activity token so a
+  // failed push is still reported instead of silently succeeding.
+  if (!token && device?.client_platform === "android") return false;
   const body = JSON.stringify(options.payload);
   if (encoder.encode(body).byteLength > MAX_APNS_PAYLOAD_BYTES) {
     throw new Error("APNs payload too large");
@@ -2098,22 +2132,33 @@ export async function createProviderToken(env, now = Date.now()) {
   return cachedProviderToken;
 }
 
-export function validateRegistration(device, allowedBundleID) {
+export function validateRegistration(
+  device,
+  allowedBundleID,
+  allowedAndroidBundleID = ANDROID_CLIENT_BUNDLE_ID,
+) {
   if (!nonEmpty(device.device_id) || device.device_id.trim().length > 128 ||
       typeof device.device_secret !== "string" || device.device_secret.length < 16 ||
       device.device_secret.length > 512) return "invalid device identity";
+  const androidClient = device.client_platform === "android";
   const voip = device.voip_token || "";
   const alert = device.alert_token || "";
   const watchVoIP = device.watch_voip_token || "";
   const liveActivity = device.live_activity_push_to_start_token || "";
-  if (!voip && !alert && !watchVoIP && !liveActivity) return "at least one APNs token is required";
+  // An Android remote client owns the host's cloud registration exactly like
+  // the iPhone does; it simply has no APNs tokens and consumes client events
+  // by polling. iOS registrations still require at least one push token.
+  if (!androidClient && !voip && !alert && !watchVoIP && !liveActivity) {
+    return "at least one APNs token is required";
+  }
   if ((voip && !TOKEN_PATTERN.test(voip)) || (alert && !TOKEN_PATTERN.test(alert)) ||
       (watchVoIP && !TOKEN_PATTERN.test(watchVoIP)) ||
       (liveActivity && !TOKEN_PATTERN.test(liveActivity))) {
     return "invalid APNs token";
   }
-  if (device.bundle_id !== allowedBundleID) return "bundle id is not allowed";
-  if (watchVoIP && device.watch_bundle_id !== `${allowedBundleID}.watchkitapp`) {
+  const expectedBundleID = androidClient ? allowedAndroidBundleID : allowedBundleID;
+  if (device.bundle_id !== expectedBundleID) return "bundle id is not allowed";
+  if (watchVoIP && device.watch_bundle_id !== `${expectedBundleID}.watchkitapp`) {
     return "watch bundle id is not allowed";
   }
   if (device.environment !== "sandbox" && device.environment !== "production") {

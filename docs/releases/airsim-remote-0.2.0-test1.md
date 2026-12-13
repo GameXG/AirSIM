@@ -2,6 +2,9 @@
 
 日期：2026-12-13。仅构建 `AirSIM.apk`，不随本次发布主机 APK、Worker 或 Linux Agent。
 
+- 发布：[`airsim-remote-v0.2.0-test1`](https://github.com/GameXG/AirSIM/releases/tag/airsim-remote-v0.2.0-test1)（prerelease）
+- 资产：`AirSIM.apk`，SHA-256 `77a0faac64a54d40e1c60d75a7da828bda96473751db0c848f785bd9cfffe5df`
+
 ## 上游同步
 
 已合并 `kai-wu-cortex/AirSIM` `develop` 的 101 个提交（AirSIM 0.9.10，iOS 217 /

@@ -1,5 +1,10 @@
 # 应用更新说明与新版检测
 
+> Android 远程客户端 `AirSIM.apk` 使用独立的更新器：检查 `GameXG/AirSIM` 的
+> `airsim-remote-v*` release，下载后校验包名、versionCode 和签名，再交给系统
+> `PackageInstaller` 覆盖安装。它与本文的主机 App「提示并打开发布页」策略互不影响；
+> 详见 [远程客户端 0.2.1 测试版](releases/airsim-remote-0.2.1-test1.md)。
+
 历史状态：2026-10-19，本功能纳入 [Apps v0.9.8.1 / build95](releases/0.9.8.1.md) 发布准备。此前本地候选已按用户要求保留数据安装到 iPhone Air 和三星 Flip7，并完成主 App 启动／进程复查；三星更新说明弹窗已通过 UI 层级确认，iPhone 弹窗布局仍待用户目视确认。构建及发布回执见版本说明，不能把准备状态当作已发布。iOS 和 Android 使用原生界面，不修改 Relay、Linux Agent、配对或通话协议。
 
 ## 2026-11-03 开屏介绍改版（未安装）

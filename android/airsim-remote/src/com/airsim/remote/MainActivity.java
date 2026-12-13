@@ -77,6 +77,8 @@ public final class MainActivity extends Activity {
     private String lastMessagesSignature;
     private int lastRecentSignature = Integer.MIN_VALUE;
     private String openedIncomingCall = "";
+    private boolean updateDialogShowing;
+    private String lastPromptedUpdateTag = "";
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -91,6 +93,7 @@ public final class MainActivity extends Activity {
         if (getIntent() != null && "messages".equals(getIntent().getStringExtra("page"))) {
             showPage(Page.MESSAGES);
         }
+        handler.postDelayed(this::maybeCheckUpdates, 1_500);
     }
 
     private void configureWindow() {
@@ -299,6 +302,18 @@ public final class MainActivity extends Activity {
         settingsPermissions = new LinearLayout(this);
         settingsPermissions.setOrientation(LinearLayout.VERTICAL);
         root.addView(settingsPermissions, Ui.top(this, 8));
+
+        LinearLayout update = Ui.card(this);
+        update.addView(Ui.overline(this, "应用更新"));
+        update.addView(Ui.label(this, "当前版本 " + versionName()
+                + " (" + UpdateManager.installedVersionCode(this) + ")", 17, Ui.TEXT, Gravity.START),
+                Ui.top(this, 5));
+        update.addView(Ui.description(this, "从 GitHub Releases 检查 AirSIM 远程客户端的新测试版；"
+                + "下载完成后由系统安装器覆盖安装，同签名才会保留配对数据。"), Ui.top(this, 5));
+        TextView checkUpdate = Ui.secondaryButton(this, "检查更新");
+        checkUpdate.setOnClickListener(ignored -> checkForUpdates(true));
+        update.addView(checkUpdate, Ui.top(this, 9));
+        root.addView(update, Ui.top(this, 18));
 
         LinearLayout about = Ui.card(this);
         about.addView(Ui.overline(this, "关于"));
@@ -1047,11 +1062,64 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void maybeCheckUpdates() {
+        if (isFinishing() || isDestroyed() || updateDialogShowing) return;
+        if (!UpdateManager.shouldAutoCheck(this)) return;
+        checkForUpdates(false);
+    }
+
+    private void checkForUpdates(boolean manual) {
+        if (manual) toast("正在检查应用更新…");
+        boolean started = UpdateManager.check(this, manual, (release, error, requested) -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (error != null && !error.isEmpty()) {
+                if (requested) toast("检查失败：" + error);
+                return;
+            }
+            if (release == null) {
+                if (requested) toast("当前已是最新版");
+                return;
+            }
+            showUpdateDialog(release, requested);
+        });
+    }
+
+    private void showUpdateDialog(UpdateChecker.Release release, boolean manual) {
+        if (release == null || isFinishing() || isDestroyed() || updateDialogShowing) return;
+        if (!manual && !lastPromptedUpdateTag.isEmpty()
+                && lastPromptedUpdateTag.equals(release.tag)) return;
+        lastPromptedUpdateTag = release.tag;
+        updateDialogShowing = true;
+        String size = release.size > 0
+                ? String.format(java.util.Locale.ROOT, "%.1f MB", release.size / 1_048_576.0)
+                : "大小未知";
+        String notes = release.notes == null ? "" : release.notes.trim();
+        String message = (notes.isEmpty() ? "包含最新修复。" : notes)
+                + "\n\n安装包：" + size
+                + "\n下载完成后会启动系统安装器；同签名覆盖安装可保留配对数据。";
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("发现新版本 " + release.version
+                        + (release.serial > 0 ? " test" + release.serial : ""))
+                .setMessage(message)
+                .setNegativeButton("稍后", (ignored, which) -> UpdateManager.dismiss(this, release.tag))
+                .setPositiveButton("下载并更新", (ignored, which) -> {
+                    boolean started = UpdateManager.beginUpdate(this, release);
+                    if (started) {
+                        toast("正在后台下载更新…");
+                    } else {
+                        toast("请允许 AirSIM 安装未知应用，返回后会自动继续下载");
+                    }
+                })
+                .create();
+        dialog.setOnDismissListener(ignored -> updateDialogShowing = false);
+        dialog.show();
+    }
+
     private String versionName() {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "0.2.0";
+            return "0.2.1";
         }
     }
 
@@ -1065,6 +1133,8 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(refreshTask);
         handler.post(refreshTask);
         if (page == Page.SETTINGS) showPage(Page.SETTINGS);
+        if (UpdateManager.resumePending(this) != null) toast("继续下载更新…");
+        handler.postDelayed(this::maybeCheckUpdates, 800);
     }
 
     @Override protected void onPause() {

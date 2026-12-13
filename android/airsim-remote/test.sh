@@ -20,11 +20,13 @@ mkdir -p "$OUT"
   "$ROOT/src/com/airsim/remote/RelayApi.java" \
   "$ROOT/src/com/airsim/remote/CloudIdentity.java" \
   "$ROOT/src/com/airsim/remote/E2ESMS.java" \
+  "$ROOT/src/com/airsim/remote/UpdateChecker.java" \
   "$ROOT/src/com/airsim/remote/PairingClient.java" \
   "$ROOT/test/com/airsim/remote/RemoteProtocolTests.java" \
   "$ROOT/test/com/airsim/remote/RemoteIntegrationTests.java" \
   "$ROOT/test/com/airsim/remote/CloudIdentityTests.java" \
   "$ROOT/test/com/airsim/remote/E2ESMSTests.java" \
+  "$ROOT/test/com/airsim/remote/UpdateCheckerTests.java" \
   "$ROOT/test/com/airsim/remote/FakeHostMain.java"
 "$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
   com.airsim.remote.RemoteProtocolTests
@@ -32,6 +34,8 @@ mkdir -p "$OUT"
   com.airsim.remote.CloudIdentityTests
 "$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
   com.airsim.remote.E2ESMSTests
+"$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
+  com.airsim.remote.UpdateCheckerTests
 "$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
   com.airsim.remote.RemoteIntegrationTests
 
@@ -57,7 +61,9 @@ for expected in \
   "android.permission.FOREGROUND_SERVICE_MICROPHONE" \
   "android.permission.RECORD_AUDIO" \
   "android.permission.POST_NOTIFICATIONS" \
-  "android.permission.USE_FULL_SCREEN_INTENT"; do
+  "android.permission.USE_FULL_SCREEN_INTENT" \
+  "android.permission.REQUEST_INSTALL_PACKAGES" \
+  "android.permission.FOREGROUND_SERVICE_DATA_SYNC"; do
   case "$MANIFEST" in
     *"$expected"*) ;;
     *) echo "FAIL: remote APK lacks $expected" >&2; exit 1 ;;
@@ -78,5 +84,17 @@ esac
 case "$MANIFEST" in
   *"foregroundServiceType(0x01010599)=0x00000280"*) ;;
   *) echo "FAIL: remote audio service must use microphone|remoteMessaging" >&2; exit 1 ;;
+esac
+case "$MANIFEST" in
+  *'".UpdateService"'*) ;;
+  *) echo "FAIL: update download service missing" >&2; exit 1 ;;
+esac
+case "$MANIFEST" in
+  *"foregroundServiceType(0x01010599)=0x00000001"*) ;;
+  *) echo "FAIL: update service must use dataSync" >&2; exit 1 ;;
+esac
+case "$MANIFEST" in
+  *'".UpdateInstallReceiver"'*) ;;
+  *) echo "FAIL: update install receiver missing" >&2; exit 1 ;;
 esac
 echo "AirSIM remote tests passed: $APK"

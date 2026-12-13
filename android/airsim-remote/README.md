@@ -55,6 +55,8 @@ Relay 端需要新版 Worker：`POST /v1/client/events` 为 Android 客户端提
 - **自有 Relay 身份**：客户端直接注册 Relay，配对时由主机接管该注册；轮询事件队列、发送命令、通话动作和 WSS PCM；
 - **端到端加密短信**：与支持该能力的 Standalone 主机在加密配对中协商独立 E2E key；校验 `registration_proof` 后才保存，Relay 只看到信封，客户端解密并拒绝没有信封的伪造明文；
 - **SIM 选择**：按主机上报的卡槽选择通话卡，拨号／短信携带 `sim_account`，来电与短信显示 SIM 标签；
+- **应用内更新**：从 GitHub Releases 检查 `airsim-remote-vX.Y.Z[-testN]`，提示后由
+  `dataSync` 前台服务后台下载，校验包名、versionCode 和签名后启动系统覆盖安装；
 - Android 14 前台服务类型、通知权限、全屏来电特殊访问检查和 `Notification.CallStyle`。
 
 ## 构建
@@ -100,6 +102,25 @@ AIRSIM_ANDROID_KEY_PASSWORD='从 Secret Store 注入' \
 5. 授予远程客户端麦克风、通知权限；Android 14 建议再打开「设置 → 全屏来电」特殊访问。
 6. 配对成功后，在「通话」页输入号码拨号，或在主机收到来电时从通知／来电页处理。
 
+## 应用更新
+
+客户端启动时每 24 小时检查一次
+`https://api.github.com/repos/GameXG/AirSIM/releases?per_page=30`，设置页也可手动检查。
+只接受 tag `airsim-remote-vX.Y.Z[-testN]` 和资产 `AirSIM.apk`，并校验资产 URL 必须是
+本仓库的 release 下载地址。发现新版本后：
+
+1. 提示版本、测试序号、发布说明和安装包大小；
+2. 用户点击「下载并更新」后，`UpdateService` 以 `dataSync` 前台服务在后台下载；
+3. 下载完成后检查包名 `com.airsim.remote`、versionCode 必须更高、签名必须与当前安装
+   一致；
+4. 校验通过后交给系统 `PackageInstaller` 覆盖安装；未知来源权限在首次更新时由系统页
+   授权。
+
+更新不会静默安装，也不会绕过系统安装确认。只有同包名、同签名才能保留配对、E2E key
+和短信历史；签名不同的构建必须另行安装，不能覆盖。已发布的 `0.2.0` 没有更新器，需要
+手动安装一次 `0.2.1`。同版本的新测试包必须同时提高 versionCode 和
+`UpdateChecker.INSTALLED_SERIAL`，否则 `-test2` 不会被识别为更新。
+
 ## 安全边界
 
 - 配对密钥仅保存在客户端私有 `SharedPreferences`；不写入日志、通知或 UI。
@@ -120,6 +141,7 @@ AIRSIM_ANDROID_KEY_PASSWORD='从 Secret Store 注入' \
 - **非默认电话角色**：客户端不是系统拨号器；Android 14 的全屏来电权限需要用户手动授予，未授予时只显示可操作横幅。
 - **主机需要较新的配对分支**：Standalone 主机必须识别 `client_platform=android` 并返回 `cloud_takeover`，AVF 主机必须运行支持无 APNs token Android 注册的 Linux Agent；旧主机不会接管注册，客户端会明确提示更新主机或改用「仅本地配对」。
 - **短信队列是单读者语义**：客户端同步后会向主机确认短信；不支持同一主机同时被 iPhone 与本客户端消费。
+- **更新需要同签名**：测试版使用 `CN=AirSIM Remote Debug`；不同 debug keystore 或正式签名构建不能覆盖安装。已发布的 `0.2.0` 需手动安装一次 `0.2.1` 才有更新器。
 - **未实现云端早期媒体、通话录音、完整的多主机 SMS 时间线**；当前已支持 SIM 选择和来电／短信 SIM 标签。
 - 未在真实双机、运营商通话、锁屏、OEM 音频路径、Tailscale 或长期后台运行上验收。自动化测试通过不等于真机通话可用。
 
@@ -141,6 +163,7 @@ JVM 集成测试会在本机启动一个最小 AirSIM 主机，覆盖：
 - X25519／HKDF／AES-GCM 配对向量；
 - 云端身份派生（与 iOS 相同的 UUID 算法）、Relay URL 校验和 tokenless 注册载荷；
 - E2E SMS 跨端向量、`registration_proof` 回执和密钥只在校验后保存；
+- 更新选择：语义版本、同版本测试序号、draft／恶意资产拒绝；
 - 六位码 claim、`cloud_takeover` 接管和端口签名验证；
 - HMAC 健康检查、状态、长轮询路径签名；
 - 拨号回执签名、短信读取和发送确认。

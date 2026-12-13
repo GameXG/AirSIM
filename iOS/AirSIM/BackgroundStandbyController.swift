@@ -112,6 +112,52 @@ enum IncomingSMSPresentationRequest {
     }
 }
 
+/// Resolve local notifications from durable history, and remote notifications only
+/// after the existing E2E validation. A local history reference is never trusted in APNs.
+struct IncomingSMSNotificationTarget {
+    static let localMessageIDKey = "airsim_local_sms_id"
+    let message: SMSMessage
+    let remoteSMS: IncomingRemoteSMS?
+
+    static func localUserInfo(for message: SMSMessage) -> [AnyHashable: Any] {
+        ["event": "incoming_sms", localMessageIDKey: message.id,
+         "agent_id": message.sourceAgentID ?? "", "delivery_id": message.deliveryID ?? ""]
+    }
+
+    static func resolve(userInfo: [AnyHashable: Any], requestIdentifier: String,
+                        isRemote: Bool, storedMessages: [SMSMessage],
+                        keyStore: any E2EKeyStoring = KeychainE2EKeyStore.shared) -> Self? {
+        if isRemote {
+            guard let pushed = try? IncomingRemoteSMS(userInfo: userInfo, keyStore: keyStore) else { return nil }
+            return Self(message: pushed.message, remoteSMS: pushed)
+        }
+        let reference = userInfo[localMessageIDKey] as? String
+        let matches = storedMessages.filter { message in
+            guard !message.isOutgoing else { return false }
+            if let reference { return message.id == reference }
+            // Notifications delivered by older versions contain no userInfo.
+            guard let delivery = message.deliveryID, !delivery.isEmpty else { return false }
+            return requestIdentifier == SMSNotificationCoordinator.localIdentifier(
+                agentID: message.sourceAgentID, deliveryID: delivery)
+        }
+        guard matches.count == 1, let message = matches.first else { return nil }
+        return Self(message: message, remoteSMS: nil)
+    }
+
+    /// Save attention state before navigating, including cold launches and a
+    /// truncated push whose full body will arrive later through another route.
+    @discardableResult
+    func recordOpened(in store: LocalHistoryStore, legacySourceAgentID: String?) -> Bool {
+        if let pushed = remoteSMS, !pushed.contentTruncated,
+           store.ingestMessages([pushed.message], legacySourceAgentID: legacySourceAgentID) == nil {
+            return false
+        }
+        // Let history's authenticated alias migration resolve legacy identities;
+        // the currently selected/only paired device is not itself proof of origin.
+        return store.markMessagesRead([message])
+    }
+}
+
 /// 接收锁屏通知动作，并在系统授予的后台执行时间内直接控制模块通话。
 @MainActor
 final class AirSIMNotificationDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUserNotificationCenterDelegate {
@@ -140,8 +186,10 @@ final class AirSIMNotificationDelegate: NSObject, UIApplicationDelegate, @precon
 		// Watch token 与跨设备接听所有权必须在冷启动阶段就可接收，不能等待
 		// SwiftUI 首屏 onAppear（锁屏 PushKit 唤醒时首屏可能永远不出现）。
 		WatchCallCoordinator.shared.start()
+        // Install the PushKit receiver even when cloud signaling is disabled;
+        // start() keeps desiredPushTypes empty in that case (no registration).
+        VoIPPushController.shared.start()
         if CloudSignalingPreference.isEnabled() {
-            VoIPPushController.shared.start()
             application.registerForRemoteNotifications()
         }
 #if DEBUG
@@ -190,6 +238,9 @@ final class AirSIMNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         guard CloudSignalingPreference.isEnabled() else {
             completionHandler(.noData)
             return
+        }
+        if userInfo["event"] as? String == "call_owner" {
+            IncomingCallNotifier.shared.reconcilePush(userInfo)
         }
         if userInfo["event"] as? String == "call_owner",
            let owner = userInfo["owner"] as? String,
@@ -248,16 +299,33 @@ final class AirSIMNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
+        let info = notification.request.content.userInfo
+        if info["event"] as? String == "call_owner" {
+            IncomingCallNotifier.shared.reconcilePush(info)
+            completionHandler(CallNotificationTruth.isMissedPush(info) ? [.banner, .list] : [])
+            return
+        }
+        if info["event"] as? String == "missed_call" {
+            completionHandler([.banner, .list]); return
+        }
         if notification.request.content.userInfo["event"] as? String == "other_android_incoming" {
+            completionHandler([.banner, .list]); return
+        }
+        if CloudAnswerFailureNotifier.presentsInForeground(info) {
             completionHandler([.banner, .list]); return
         }
         guard notification.request.content.userInfo["event"] as? String == "incoming_sms" else {
             completionHandler([])
             return
         }
-        if let pushed = try? IncomingRemoteSMS(userInfo: notification.request.content.userInfo) {
-            SMSNotificationCoordinator.shared.markPush(agentID: pushed.agentID,
-                                                        deliveryID: pushed.deliveryID)
+        if notification.request.trigger is UNPushNotificationTrigger,
+           let pushed = try? IncomingRemoteSMS(userInfo: info) {
+            switch SMSNotificationCoordinator.shared.claimRemotePresentation(
+                agentID: pushed.agentID, deliveryID: pushed.deliveryID) {
+            case .alert: break
+            case .replaceLocal: completionHandler([.list]); return
+            case .ignore: completionHandler([]); return
+            }
         }
         completionHandler([.banner, .list, .sound])
     }
@@ -274,16 +342,33 @@ final class AirSIMNotificationDelegate: NSObject, UIApplicationDelegate, @precon
             NotificationCenter.default.post(name: .airsimOpenOtherAndroidCall, object: nil, userInfo: info)
             completionHandler(); return
         }
-        if response.notification.request.content.userInfo["event"] as? String == "incoming_sms" {
-            let userInfo = response.notification.request.content.userInfo
-            if let pushed = try? IncomingRemoteSMS(userInfo: userInfo) {
+        let request = response.notification.request
+        let isRemoteSMS = request.trigger is UNPushNotificationTrigger
+        if request.content.userInfo["event"] as? String == "incoming_sms"
+            || (!isRemoteSMS && request.identifier.hasPrefix("airsim.sms.")) {
+            // Delivery, dismissal and unrelated actions are not evidence of reading.
+            guard actionIdentifier == UNNotificationDefaultActionIdentifier else {
+                completionHandler(); return
+            }
+            let target = IncomingSMSNotificationTarget.resolve(
+                userInfo: request.content.userInfo, requestIdentifier: request.identifier,
+                isRemote: isRemoteSMS, storedMessages: historyStore.loadMessages())
+            if let pushed = target?.remoteSMS {
                 SMSNotificationCoordinator.shared.markPush(agentID: pushed.agentID,
                                                             deliveryID: pushed.deliveryID)
             }
-            if let pushed = try? IncomingRemoteSMS(userInfo: userInfo), persistRemoteSMS(pushed) {
+            if let target {
+                let saved = PairedAndroidDeviceStore.withSMSIdentitySnapshot { current in
+                    target.recordOpened(in: historyStore, legacySourceAgentID: current.uniqueAgentID)
+                }
+                if saved {
+                    refreshSMSWidgetSnapshot()
+                }
+                // Also reload an existing scene when the message was already stored/read.
                 NotificationCenter.default.post(name: .airsimRemoteSMSReceived, object: nil)
             }
-            let sender = userInfo["sender"] as? String
+            // Invalid/locked encrypted pushes may open the inbox, never a plaintext fallback sender.
+            let sender = target?.message.sender
             if let sender { IncomingSMSPresentationRequest.markPending(sender: sender) }
             NotificationCenter.default.post(
                 name: .airsimOpenSMSConversation,
@@ -302,9 +387,8 @@ final class AirSIMNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         }
         guard actionIdentifier == IncomingCallNotification.answerActionIdentifier
                 || actionIdentifier == IncomingCallNotification.rejectActionIdentifier,
-              let callID = response.notification.request.content.userInfo[
-                  IncomingCallNotification.callIDKey
-              ] as? String else {
+              let callID = (response.notification.request.content.userInfo["action_call_id"]
+                ?? response.notification.request.content.userInfo[IncomingCallNotification.callIDKey]) as? String else {
             completionHandler()
             return
         }
@@ -360,15 +444,15 @@ final class AirSIMNotificationDelegate: NSObject, UIApplicationDelegate, @precon
     private func persistRemoteSMS(_ pushed: IncomingRemoteSMS) -> Bool {
         // 超长内容在 APNs payload 中只带预览，等待下次与 Agent 同步完整正文，避免本地出现两条。
         guard !pushed.contentTruncated else { return false }
-        guard !historyStore.visibleMessages([pushed.message]).isEmpty else { return false }
-        var messages = historyStore.loadMessages()
-        guard !messages.contains(where: { $0.id == pushed.message.id }) else { return false }
-        messages.append(pushed.message)
-        messages.sort { $0.timestamp > $1.timestamp }
-        if messages.count > 2_000 {
-            messages = Array(messages.prefix(2_000))
+        let saved = PairedAndroidDeviceStore.withSMSIdentitySnapshot { current in
+            historyStore.ingestMessages([pushed.message], legacySourceAgentID: current.uniqueAgentID)
         }
-        guard historyStore.saveMessages(messages) else { return false }
+        guard let saved, saved.changed else { return false }
+        refreshSMSWidgetSnapshot()
+        return true
+    }
+
+    private func refreshSMSWidgetSnapshot() {
         // A background notification need not create a SwiftUI scene/AppModel.
         // Refresh counts from durable state without starting any connection.
         let store = AirSIMWidgetStore()
@@ -391,13 +475,18 @@ final class AirSIMNotificationDelegate: NSObject, UIApplicationDelegate, @precon
             }
         }
         if store.save(snapshot) { WidgetCenter.shared.reloadTimelines(ofKind: AirSIMWidgetSnapshot.kind) }
-        return true
     }
 }
 
 /// SwiftUI 状态中心尚未建立时也能响应系统接听/拒接；AppModel 启动后会接管 handler。
 @MainActor
 private final class ColdLaunchCallKitHandler: CallKitActionHandling {
+    func callKitAnswerAccepted(uuid: UUID) {
+        guard let call = CallKitController.shared.currentIncomingPush, call.uuid == uuid else { return }
+        WatchCallCoordinator.shared.publish(callID: call.callID, callUUID: uuid, phase: .connecting,
+            number: call.number, callerName: call.callerName, answeredOnPhone: true)
+    }
+
     private let vowlan = VoWLANController()
 
     init() { vowlan.startBrowsing() }
@@ -440,12 +529,32 @@ private final class ColdLaunchCallKitHandler: CallKitActionHandling {
         try await api.dial(number: number, operationID: intentID)
     }
     func callKitPrepareAudioSession() throws {
-        if CloudModePreference.isEnabled(),
+        if ConnectionModePreference.selected() == .bluetooth,
+           CallKitController.shared.currentIncomingPush?.isVirtual != true {
+            try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat,
+                                                           options: [.allowBluetoothHFP])
+            return
+        }
+        if ConnectionModePreference.selected() != .bluetooth, CloudModePreference.isEnabled(),
            CallKitController.shared.currentIncomingPush?.authenticatedMediaURL != nil {
             try IPhoneCloudCallSession.shared.prepareAudioForCallKit()
         }
     }
     func callKitAnswer(origin: CallAnswerOrigin) async throws {
+        if ConnectionModePreference.selected() == .bluetooth,
+           CallKitController.shared.currentIncomingPush?.isVirtual != true {
+            let uuid = CallKitController.shared.currentSystemCallUUID
+            for _ in 0..<25 {
+                guard !Task.isCancelled, let uuid,
+                      CallKitController.shared.currentSystemCallUUID == uuid else { throw CancellationError() }
+                if let model = CallKitController.shared.handler as? AppModel {
+                    try await model.callKitAnswer(uuid: uuid, origin: origin)
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            throw CallKitBridgeError.bluetoothUnavailable
+        }
         if let pushedCall = CallKitController.shared.currentIncomingPush,
            pushedCall.isVirtual {
             try VirtualCallTTSController.shared.prepare(pushedCall)
@@ -453,6 +562,8 @@ private final class ColdLaunchCallKitHandler: CallKitActionHandling {
                   let pushedCall = CallKitController.shared.currentIncomingPush,
                   pushedCall.authenticatedMediaURL != nil {
             try await IPhoneCloudCallSession.shared.answer(pushedCall)
+            // didActivate can arrive before the media WebSocket is ready.
+            startAcceptedCloudAudioIfReady()
         } else if let api = await availableSamsungAPI() {
             try await api.answerCall()
         } else {
@@ -460,6 +571,15 @@ private final class ColdLaunchCallKitHandler: CallKitActionHandling {
         }
     }
     func callKitEnd() async throws {
+        if ConnectionModePreference.selected() == .bluetooth,
+           CallKitController.shared.currentIncomingPush?.isVirtual != true {
+            guard let model = CallKitController.shared.handler as? AppModel,
+                  let uuid = CallKitController.shared.currentSystemCallUUID else {
+                throw CallKitBridgeError.bluetoothUnavailable
+            }
+            try await model.callKitEnd(uuid: uuid)
+            return
+        }
         if VirtualCallTTSController.shared.isPrepared
             || CallKitController.shared.currentIncomingPush?.isVirtual == true {
             VirtualCallTTSController.shared.stop()
@@ -504,9 +624,20 @@ private final class ColdLaunchCallKitHandler: CallKitActionHandling {
     func callKitAudioSessionDidActivate() async {
         if VirtualCallTTSController.shared.isPrepared {
             VirtualCallTTSController.shared.start()
-        } else if IPhoneCloudCallSession.shared.hasActiveCall {
-            IPhoneCloudCallSession.shared.startAudioWithRetry()
+        } else {
+            startAcceptedCloudAudioIfReady()
         }
+    }
+    private func startAcceptedCloudAudioIfReady() {
+        let session = IPhoneCloudCallSession.shared
+        guard let incoming = session.call,
+              CallKitController.shared.matchesCurrentCall(callID: incoming.callID, uuid: incoming.uuid,
+                  agentID: incoming.agentID, generation: incoming.generation),
+              CloudCallAudioStartupPolicy.shouldStart(answered: session.answered,
+                  mediaPrepared: session.isPrepared, lifecycleState: session.lifecycleState,
+                  isOutgoing: incoming.isOutgoing, managedByCallKit: true,
+                  callKitAudioSessionActive: CallKitController.shared.audioSessionIsActive) else { return }
+        session.startAudioWithRetry()
     }
     func callKitAudioSessionDidDeactivate() {
         if VirtualCallTTSController.shared.isPrepared { VirtualCallTTSController.shared.stop() }
@@ -694,9 +825,52 @@ final class BackgroundStandbyController {
     }
 }
 
+/// Only explicit terminal evidence may label a notification as missed.
+enum CallNotificationTruth {
+    static func isMissed(_ call: CallRecord) -> Bool {
+        call.isTerminal && call.direction == "incoming" && call.missed && call.connectedAt == nil
+    }
+    static func isMissedPush(_ info: [AnyHashable: Any]) -> Bool {
+        info["event"] as? String == "call_owner" && info["phase"] as? String == "ended"
+            && info["direction"] as? String == "incoming" && info["missed"] as? Bool == true
+            && info["notification_status"] as? String == "missed"
+    }
+    // An absent agent must never act as a wildcard across paired devices.
+    static func matches(_ left: [AnyHashable: Any], _ right: [AnyHashable: Any]) -> Bool {
+        guard let agent = left["agent_id"] as? String, !agent.isEmpty,
+              agent == right["agent_id"] as? String,
+              let call = left["call_id"] as? String, !call.isEmpty,
+              call == right["call_id"] as? String else { return false }
+        if let a = left["generation"] as? NSNumber, let b = right["generation"] as? NSNumber, a != b { return false }
+        if let a = left["call_uuid"] as? String, let b = right["call_uuid"] as? String, a != b { return false }
+        return true
+    }
+    static func key(_ info: [AnyHashable: Any]) -> String? {
+        guard let agent = info["agent_id"] as? String, !agent.isEmpty,
+              let call = info["call_id"] as? String, !call.isEmpty else { return nil }
+        // Native Android IDs are UUIDs, never reused across calls. Legacy history
+        // without a generation can therefore match its cloud notification safely.
+        return Data(agent.utf8).base64EncodedString() + ":" + Data(call.utf8).base64EncodedString()
+    }
+    static func info(_ call: CallRecord) -> [AnyHashable: Any] {
+        ["agent_id": call.sourceAgentID ?? "", "call_id": call.androidID ?? call.sourceCallID ?? call.id]
+    }
+    static func body(number: String?, callerName: String?, slotIndex: Int?) -> String {
+        let number = number.flatMap { $0.isEmpty ? nil : $0 } ?? "未知号码"
+        let name = callerName.flatMap { $0.isEmpty ? nil : $0 }
+        var parts = [name == nil || name == number ? number : "\(name!) · \(number)"]
+        if let slotIndex, slotIndex >= 0 { parts.append("SIM \(slotIndex + 1)") }
+        return parts.joined(separator: " · ")
+    }
+}
+
 /// App 在后台检测到模块来电后发送本地通知；不依赖 APNs 或远程服务器。
 @MainActor
 final class IncomingCallNotifier {
+    static let shared = IncomingCallNotifier()
+    private let launchedAt = Date()
+    private var missedTasks: [String: Task<Void, Never>] = [:]
+    private var missedIDs = Set(UserDefaults.standard.stringArray(forKey: "airsim.missed-notification.ids.v1") ?? [])
     private(set) var currentCallID: String?
     private var notifiedCallIDs: [String] = []
 
@@ -718,7 +892,93 @@ final class IncomingCallNotifier {
         }
     }
 
-    func update(call: CallRecord?, callerName: String?, appIsActive: Bool) {
+    func reconcilePush(_ info: [AnyHashable: Any]) {
+        guard ["active", "ended"].contains(info["phase"] as? String ?? "") else { return }
+        removeStaleIncoming(info: info)
+        if CallNotificationTruth.isMissedPush(info), let key = CallNotificationTruth.key(info) {
+            missedTasks.removeValue(forKey: key)?.cancel()
+            remember(key)
+            let center = UNUserNotificationCenter.current()
+            center.removeDeliveredNotifications(withIdentifiers: [localMissedID(key)])
+            center.removePendingNotificationRequests(withIdentifiers: [localMissedID(key)])
+        }
+    }
+
+    private func localMissedID(_ key: String) -> String {
+        "airsim.missed." + SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    private func remember(_ key: String) {
+        missedIDs.insert(key)
+        if missedIDs.count > 512 { missedIDs = [key] }
+        UserDefaults.standard.set(Array(missedIDs), forKey: "airsim.missed-notification.ids.v1")
+    }
+    private func removeStaleIncoming(info: [AnyHashable: Any]) {
+        let center = UNUserNotificationCenter.current()
+        Task { @MainActor in
+            let delivered = await center.deliveredNotifications()
+            let stale = delivered.filter {
+                [IncomingCallNotification.categoryIdentifier, IncomingCallNotification.mirrorCategoryIdentifier]
+                    .contains($0.request.content.categoryIdentifier)
+                    && CallNotificationTruth.matches(info, $0.request.content.userInfo)
+            }.map { $0.request.identifier }
+            center.removeDeliveredNotifications(withIdentifiers: stale)
+        }
+    }
+
+    func reconcileHistory(_ records: [CallRecord], previous: [CallRecord], callerName: (String?) -> String) {
+        let old = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for call in records where call.isTerminal && old[call.id] != call {
+            let info = CallNotificationTruth.info(call)
+            removeStaleIncoming(info: info)
+            if let key = CallNotificationTruth.key(info), !CallNotificationTruth.isMissed(call) {
+                missedTasks.removeValue(forKey: key)?.cancel()
+                if call.connectedAt != nil {
+                    remember(key)
+                    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [localMissedID(key)])
+                }
+            }
+            // Never replay imported history on launch. An old Agent's explicit
+            // missed fact remains eligible even when cloud signaling is enabled.
+            guard (call.endedAt ?? call.updatedAt).timeIntervalSinceReferenceDate >= launchedAt.timeIntervalSinceReferenceDate,
+                  CallNotificationTruth.isMissed(call), let key = CallNotificationTruth.key(info),
+                  !missedIDs.contains(key), missedTasks[key] == nil else { continue }
+            let body = CallNotificationTruth.body(number: call.number, callerName: callerName(call.number),
+                slotIndex: call.slotIndex ?? call.slotID)
+            missedTasks[key] = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard let self else { return }
+                defer { self.missedTasks[key] = nil }
+                guard !Task.isCancelled, !self.missedIDs.contains(key) else { return }
+                let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
+                guard !Task.isCancelled, !self.missedIDs.contains(key) else { return }
+                if delivered.contains(where: { CallNotificationTruth.isMissedPush($0.request.content.userInfo)
+                    && CallNotificationTruth.matches(info, $0.request.content.userInfo) }) {
+                    self.remember(key)
+                    return
+                }
+                let content = UNMutableNotificationContent()
+                content.title = "AirSIM 未接来电"
+                content.body = body
+                content.userInfo = info.merging(["event": "missed_call"]) { _, new in new }
+                content.categoryIdentifier = "AIRSIM_MISSED_CALL"
+                // No second ring. Cloud's later alert replaces this local record.
+                do {
+                    try await UNUserNotificationCenter.current().add(UNNotificationRequest(
+                        identifier: self.localMissedID(key), content: content, trigger: nil))
+                    // APNs or corrected history may arrive while add() yields.
+                    if Task.isCancelled || self.missedIDs.contains(key) {
+                        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [self.localMissedID(key)])
+                        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [self.localMissedID(key)])
+                    } else { self.remember(key) }
+                } catch { /* A later history update may retry. */ }
+            }
+        }
+    }
+
+    func update(call: CallRecord?, callerName: String?, appIsActive: Bool, presentIncoming: Bool = true) {
+        if let call, !["incoming", "waiting"].contains(call.state) {
+            removeStaleIncoming(info: CallNotificationTruth.info(call))
+        }
         let nextID = call.flatMap { ["incoming", "waiting"].contains($0.state) ? $0.id : nil }
         if let old = currentCallID, old != nextID {
             let center = UNUserNotificationCenter.current()
@@ -726,7 +986,7 @@ final class IncomingCallNotifier {
             center.removePendingNotificationRequests(withIdentifiers: ["airsim.incoming.\(old)"])
         }
         currentCallID = nextID
-        guard !appIsActive,
+        guard presentIncoming, !appIsActive,
               let call,
               call.direction == "incoming",
               ["incoming", "waiting"].contains(call.state),
@@ -736,15 +996,14 @@ final class IncomingCallNotifier {
         if notifiedCallIDs.count > 32 { notifiedCallIDs.removeFirst() }
 
         let content = UNMutableNotificationContent()
-        let number = call.number?.isEmpty == false ? call.number! : "未知号码"
-        let displayName = callerName?.isEmpty == false ? callerName! : number
         content.title = "AirSIM 来电"
-        // 同时保留姓名和号码，用户可以在锁屏直接确认来电者。
-        content.body = displayName == number ? number : "\(displayName) · \(number)"
+        content.body = CallNotificationTruth.body(number: call.number, callerName: callerName,
+            slotIndex: call.slotIndex ?? call.slotID)
         content.sound = .default
         content.interruptionLevel = .timeSensitive
         content.categoryIdentifier = IncomingCallNotification.categoryIdentifier
-        content.userInfo = [IncomingCallNotification.callIDKey: call.id]
+        content.userInfo = CallNotificationTruth.info(call)
+        content.userInfo["action_call_id"] = call.id
         let request = UNNotificationRequest(
             identifier: "airsim.incoming.\(call.id)",
             content: content,
@@ -764,6 +1023,7 @@ final class SMSNotificationCoordinator {
         var deliveryID: String? = nil
         var agentID: String? = nil
         var pushAt: Date? = nil
+        var remotePresentedAt: Date? = nil
         var localAt: Date? = nil
         var localIdentifier: String? = nil
         var touchedAt: Date
@@ -783,6 +1043,10 @@ final class SMSNotificationCoordinator {
     }
 
     func key(agentID: String?, deliveryID: String?) -> String {
+        Self.deliveryKey(agentID: agentID, deliveryID: deliveryID)
+    }
+
+    nonisolated private static func deliveryKey(agentID: String?, deliveryID: String?) -> String {
         let agent = agentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let delivery = deliveryID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let raw = "\(agent)\u{0}\(delivery)"
@@ -791,6 +1055,10 @@ final class SMSNotificationCoordinator {
 
     func identifier(for key: String) -> String {
         "airsim.sms.\(key.prefix(40))"
+    }
+
+    nonisolated static func localIdentifier(agentID: String?, deliveryID: String?) -> String {
+        "airsim.sms.\(deliveryKey(agentID: agentID, deliveryID: deliveryID).prefix(40))"
     }
 
     func markPush(agentID: String?, deliveryID: String?) {
@@ -812,6 +1080,29 @@ final class SMSNotificationCoordinator {
             UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
         }
         persist()
+    }
+
+    /// Receipt callbacks can run before willPresent; receipt alone must not
+    /// consume the first foreground presentation. Persist the presentation claim
+    /// separately so retries and a second transport cannot alert twice.
+    enum RemotePresentation { case alert, replaceLocal, ignore }
+    func claimRemotePresentation(agentID: String?, deliveryID: String?) -> RemotePresentation {
+        guard let deliveryID, !deliveryID.isEmpty else { return .alert }
+        let exact = key(agentID: agentID, deliveryID: deliveryID)
+        let matching = entries.values.filter {
+            $0.deliveryID == deliveryID
+                && (agentID?.isEmpty != false || $0.agentID == nil || $0.agentID == agentID)
+        }
+        let decision: RemotePresentation = matching.contains { $0.remotePresentedAt != nil } ? .ignore
+            : matching.contains { $0.localAt != nil } ? .replaceLocal : .alert
+        markPush(agentID: agentID, deliveryID: deliveryID)
+        let entryKey = entries[exact] != nil ? exact : matching.first?.key ?? exact
+        if var entry = entries[entryKey] {
+            entry.remotePresentedAt = Date()
+            entries[entryKey] = entry
+            persist()
+        }
+        return decision
     }
 
     func claimLocal(agentID: String?, deliveryID: String?) -> (key: String, identifier: String)? {
@@ -869,24 +1160,38 @@ final class SMSNotificationCoordinator {
 @MainActor
 final class IncomingSMSNotifier {
     private var notifiedMessageIDs: [String] = []
+    private let coordinator: SMSNotificationCoordinator
+    init(coordinator: SMSNotificationCoordinator? = nil) {
+        self.coordinator = coordinator ?? .shared
+    }
 
     func notify(message: SMSMessage, displayName: String, appIsActive: Bool) {
         guard !appIsActive, !notifiedMessageIDs.contains(message.id) else { return }
-        guard !SMSNotificationCoordinator.shared.hasPush(
+        guard !coordinator.hasPush(
             agentID: message.sourceAgentID, deliveryID: message.deliveryID) else { return }
 
-        if SMSNotificationCoordinator.shared.cloudOwnsNotifications() {
-            // A stale/misconfigured APNs token must not silently swallow the
-            // alert. Give a healthy push a short head start, then fall back to
-            // the same persistent notification ledger.
+        if coordinator.cloudOwnsNotifications() {
             notifiedMessageIDs.append(message.id)
             if notifiedMessageIDs.count > 64 { notifiedMessageIDs.removeFirst() }
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(2))
-                guard let self,
+                guard let self, !Task.isCancelled,
                       UIApplication.shared.applicationState != .active,
-                      !SMSNotificationCoordinator.shared.hasPush(
-                          agentID: message.sourceAgentID, deliveryID: message.deliveryID) else { return }
+                      !self.coordinator.hasPush(agentID: message.sourceAgentID, deliveryID: message.deliveryID) else { return }
+                // iOS can display APNs without waking the host's receipt callback.
+                // Check the system's delivered list, not only the in-process ledger.
+                let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
+                let info = IncomingSMSNotificationTarget.localUserInfo(for: message)
+                if let existing = delivered.first(where: {
+                    SMSNotificationIdentity.matches(info, other: $0.request.content.userInfo,
+                        identifier: $0.request.identifier)
+                }) {
+                    if existing.request.trigger is UNPushNotificationTrigger {
+                        self.coordinator.markPush(agentID: message.sourceAgentID, deliveryID: message.deliveryID)
+                    }
+                    return
+                }
+                guard !Task.isCancelled, UIApplication.shared.applicationState != .active else { return }
                 self.post(message: message, displayName: displayName)
             }
             return
@@ -895,14 +1200,17 @@ final class IncomingSMSNotifier {
     }
 
     private func post(message: SMSMessage, displayName: String) {
-        guard let claim = SMSNotificationCoordinator.shared.claimLocal(
+        guard let claim = coordinator.claimLocal(
             agentID: message.sourceAgentID, deliveryID: message.deliveryID) else { return }
+        notifiedMessageIDs.append(message.id)
+        if notifiedMessageIDs.count > 64 { notifiedMessageIDs.removeFirst() }
         let content = UNMutableNotificationContent()
         content.title = displayName
         content.subtitle = message.simDeliveryLabel
         content.body = message.content
         content.sound = .default
         content.interruptionLevel = .active
+        content.userInfo = IncomingSMSNotificationTarget.localUserInfo(for: message)
         let request = UNNotificationRequest(
             identifier: claim.identifier,
             content: content,

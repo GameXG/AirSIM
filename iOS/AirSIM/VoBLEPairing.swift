@@ -142,6 +142,15 @@ enum VoBLESessionAuthenticator {
         )
     }
 
+    static func addressRecoveryMessage(challengeID: String, identity: String,
+                                       androidPublic: Data, androidNonce: Data) throws -> Data {
+        guard !challengeID.isEmpty, challengeID.utf8.count <= 128 else { throw VoBLEPairingError.invalidTranscript }
+        let transcript = VoBLEPairingTranscript(androidIdentity: identity, androidPublicKey: androidPublic,
+            iphonePublicKey: Data(count: 32), androidNonce: androidNonce, iphoneNonce: Data(count: 32))
+        try transcript.validate()
+        return Data("\(prefix)address-recovery/\(challengeID)".utf8) + transcript.encoded
+    }
+
     static func confirmationTag(pairingKey: Data, challengeID: String) throws -> Data {
         guard !challengeID.isEmpty else { throw VoBLEPairingError.confirmationFailed }
         return try tag(
@@ -197,18 +206,29 @@ protocol VoBLEPairingStoring: Sendable {
 
 final class VoBLEPairingStore: VoBLEPairingStoring, @unchecked Sendable {
     private let service: String
+    private let updateItem: (CFDictionary, CFDictionary) -> OSStatus
+    private let addItem: (CFDictionary) -> OSStatus
 
-    init(service: String = "com.eric3u.airsim.voble") {
+    init(service: String = "com.eric3u.airsim.voble",
+         updateItem: @escaping (CFDictionary, CFDictionary) -> OSStatus = SecItemUpdate,
+         addItem: @escaping (CFDictionary) -> OSStatus = { SecItemAdd($0, nil) }) {
         self.service = service
+        self.updateItem = updateItem
+        self.addItem = addItem
     }
 
     func save(_ peer: VoBLEStoredPeer) throws {
         let data = try JSONEncoder().encode(peer)
-        SecItemDelete(query(account: peer.identity) as CFDictionary)
+        // A failed rotation must leave the last credential intact. Deleting
+        // first made a transient Keychain write failure require new pairing.
+        let updated = updateItem(query(account: peer.identity) as CFDictionary,
+            [kSecValueData as String: data] as CFDictionary)
+        if updated == errSecSuccess { return }
+        guard updated == errSecItemNotFound else { throw VoBLEPairingError.keychain(updated) }
         var attributes = query(account: peer.identity)
         attributes[kSecValueData as String] = data
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(attributes as CFDictionary, nil)
+        let status = addItem(attributes as CFDictionary)
         guard status == errSecSuccess else { throw VoBLEPairingError.keychain(status) }
     }
 

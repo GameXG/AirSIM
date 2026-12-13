@@ -1,5 +1,6 @@
 package com.airsim.phonecontrol.voble;
 
+import com.airsim.phonecontrol.PCMRelayTelemetry;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.EOFException;
@@ -58,7 +59,16 @@ public final class VoBLEMediaSession implements Closeable {
     private volatile Identity identity;
     private volatile byte[] mediaKey;
     private volatile boolean running;
+    private PCMRelayTelemetry.Session telemetry;
+    private AtomicLong diagnosticUp, diagnosticDown;
+    public synchronized void bindDiagnosticCall(String callId) { PCMRelayTelemetry.bind(callId, telemetry); }
     private volatile boolean downlinkDiscontinuity;
+    private java.util.function.BooleanSupplier captureAllowed = () -> true;
+    private volatile boolean earlyKeepaliveEnabled;
+    private final AtomicLong earlyKeepalives = new AtomicLong();
+    public void setEarlyKeepaliveEnabled(boolean enabled) { earlyKeepaliveEnabled = enabled; }
+    public long earlyKeepalives() { return earlyKeepalives.get(); }
+    public void setCaptureAllowed(java.util.function.BooleanSupplier allowed) { captureAllowed = allowed; }
 
     public VoBLEMediaSession(
             InetSocketAddress endpoint, BridgeFactory bridgeFactory, DownlinkSink downlink) {
@@ -77,8 +87,13 @@ public final class VoBLEMediaSession implements Closeable {
         if (running && call.equals(identity)) return;
         stop();
         if (key == null || key.length != 32) throw new IOException("media key is invalid");
-        VoBLEPCMBridgeSession opened = bridgeFactory.open(endpoint);
+        diagnosticUp = new AtomicLong(); diagnosticDown = new AtomicLong();
+        telemetry = PCMRelayTelemetry.begin(call.callId(), diagnosticUp, diagnosticDown, "VoBLE");
+        VoBLEPCMBridgeSession opened;
+        try { opened = bridgeFactory.open(endpoint); }
+        catch (IOException | RuntimeException error) { PCMRelayTelemetry.failed(telemetry); PCMRelayTelemetry.end(telemetry); throw error; }
         if (!opened.ready()) {
+            PCMRelayTelemetry.failed(telemetry); PCMRelayTelemetry.end(telemetry);
             opened.close();
             throw new IOException("PCM bridge is not ready");
         }
@@ -89,17 +104,29 @@ public final class VoBLEMediaSession implements Closeable {
         uplinkSequences.clear();
         bridge = opened;
         running = true;
+        PCMRelayTelemetry.ready(telemetry);
         pumps = Executors.newFixedThreadPool(2, runnable -> {
             Thread thread = new Thread(runnable, "airsim-voble-media");
             thread.setDaemon(true);
             return thread;
         });
-        pumps.execute(this::pumpDownlink);
-        pumps.execute(this::pumpUplink);
+        AtomicLong downCounter = diagnosticDown, upCounter = diagnosticUp;
+        pumps.execute(() -> pumpDownlink(downCounter));
+        if (!opened.receiveOnly()) pumps.execute(() -> pumpUplink(upCounter));
+        else pumps.execute(() -> {
+            try {
+                while (running) {
+                    if (!captureAllowed.getAsBoolean()) { stopFromPump(); return; }
+                    Thread.sleep(50);
+                }
+            } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        });
     }
 
     public synchronized boolean onUplinkFragment(Identity call, byte[] fragment) {
-        if (!running || identity == null || !identity.equals(call)) return false;
+        if (!running || identity == null || !identity.equals(call) || bridge == null) return false;
+        boolean early = bridge.receiveOnly();
+        if (early && (!earlyKeepaliveEnabled || !captureAllowed.getAsBoolean())) return false;
         try {
             VoBLEProtocol.AudioPacket packet = uplinkReassembler.append(
                     fragment, System.currentTimeMillis());
@@ -112,6 +139,15 @@ public final class VoBLEMediaSession implements Closeable {
             Encrypted encrypted = new Encrypted(packet.payload(), packet.authenticationTag());
             byte[] encoded = decrypt(encrypted, mediaKey, true, packet.streamId(),
                     packet.sequence(), packet.sampleTimestamp());
+            // Stream 2 is negotiated early-media transport metadata, not PCM.
+            // Authenticate and replay-check it under this call's nonce-derived key.
+            if (early) {
+                if (packet.streamId() != 2 || encoded.length != 0) return false;
+                uplinkSequences.put(packet.streamId(), packet.sequence());
+                earlyKeepalives.incrementAndGet();
+                return true;
+            }
+            if (encoded.length != 160) return false;
             byte[] pcm = decodeMuLaw(encoded);
             uplinkSequences.put(packet.streamId(), packet.sequence());
             uplinkQueue.offer(packet.sequence(), pcm);
@@ -123,18 +159,20 @@ public final class VoBLEMediaSession implements Closeable {
     }
 
     public boolean matches(Identity call) { return running && call != null && call.equals(identity); }
+    public boolean receiveOnly() { return bridge != null && bridge.receiveOnly(); }
     public boolean ready() { return running && bridge != null && bridge.ready(); }
     public Stats stats() {
         return new Stats(downlinkFrames.get(), uplinkFrames.get(),
                 droppedFrames.get() + uplinkQueue.droppedFrames());
     }
 
-    private void pumpDownlink() {
+    private void pumpDownlink(AtomicLong counter) {
         long sequence = 0;
         long timestamp = 0;
         try {
             while (running) {
                 byte[] pcm = readFrame(bridge.input(), 320);
+                if (!captureAllowed.getAsBoolean()) throw new IOException("call no longer permits capture");
                 byte[] encoded = encodeMuLaw(pcm);
                 long current = sequence++ & 0xffff_ffffL;
                 byte[] key = keySnapshot();
@@ -155,6 +193,7 @@ public final class VoBLEMediaSession implements Closeable {
                 }
                 if (accepted) {
                     downlinkFrames.incrementAndGet();
+                    counter.addAndGet(pcm.length); // PCM-equivalent bytes accepted by GATT queue, not proof of playback.
                     downlinkDiscontinuity = false;
                 } else {
                     droppedFrames.incrementAndGet();
@@ -169,7 +208,7 @@ public final class VoBLEMediaSession implements Closeable {
         }
     }
 
-    private void pumpUplink() {
+    private void pumpUplink(AtomicLong counter) {
         try {
             while (running) {
                 VoBLEAudioQueue.Frame entry = uplinkQueue.poll();
@@ -179,6 +218,7 @@ public final class VoBLEMediaSession implements Closeable {
                 }
                 bridge.output().write(entry.payload());
                 uplinkFrames.incrementAndGet();
+                counter.addAndGet(entry.payload().length);
             }
         } catch (Exception error) {
             stopFromPump();
@@ -189,6 +229,7 @@ public final class VoBLEMediaSession implements Closeable {
         synchronized (this) {
             if (!running) return;
             running = false;
+            PCMRelayTelemetry.failed(telemetry); PCMRelayTelemetry.end(telemetry);
             VoBLEPCMBridgeSession active = bridge;
             if (active != null) try { active.close(); } catch (IOException ignored) {}
         }
@@ -201,6 +242,7 @@ public final class VoBLEMediaSession implements Closeable {
 
     public synchronized void stop() {
         running = false;
+        PCMRelayTelemetry.end(telemetry);
         VoBLEPCMBridgeSession active = bridge;
         bridge = null;
         if (active != null) try { active.close(); } catch (IOException ignored) {}
@@ -218,6 +260,13 @@ public final class VoBLEMediaSession implements Closeable {
     private synchronized byte[] keySnapshot() throws GeneralSecurityException {
         if (!running || mediaKey == null) throw new GeneralSecurityException("media session stopped");
         return mediaKey.clone();
+    }
+
+    public static byte[] earlyMediaKey(byte[] key, String nonce) throws GeneralSecurityException {
+        if (nonce == null || !nonce.matches("[a-fA-F0-9-]{36}")) throw new GeneralSecurityException("invalid media nonce");
+        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key, "HmacSHA256"));
+        return mac.doFinal(("airsim-early-media-v1:" + nonce).getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     public static Encrypted encrypt(

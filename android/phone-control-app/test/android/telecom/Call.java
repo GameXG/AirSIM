@@ -24,13 +24,16 @@ public class Call {
         for (Callback callback : callbacks) callback.onStateChanged(this, value);
     }
     public static final class Details {
+        public static final int CAPABILITY_HOLD=1;
+        public int capabilities;
+        public boolean can(int capability){return (capabilities&capability)==capability;}
         public static final int DIRECTION_INCOMING = 0;
         public static final int DIRECTION_OUTGOING = 1;
         private final int direction;
         private final android.net.Uri handle;
         private final PhoneAccountHandle accountHandle = null;
         private final DisconnectCause disconnectCause = new DisconnectCause(0);
-        Details(int direction, String number) { this.direction = direction; handle = android.net.Uri.parse("tel:" + number); }
+        Details(int direction, String number) { this.direction = direction; handle = android.net.Uri.parse(number.matches("(?i)^(sip|sips|tel):.*") ? number : "tel:" + number); }
         public int getCallDirection() { return direction; }
         public android.net.Uri getHandle() { return handle; }
         public PhoneAccountHandle getAccountHandle() { return accountHandle; }
@@ -38,6 +41,7 @@ public class Call {
         public long getConnectTimeMillis() { return 0; }
     }
     public Call(int state, int direction, String number) { this.state = state; details = new Details(direction, number); }
+    public void setNumberForTest(String number) { details = new Details(details.direction, number); }
     public Details getDetails() { return details; }
 
     public Call(int state) { this.state = state; }
@@ -50,7 +54,13 @@ public class Call {
 
     public void disconnect() { setStateForTest(STATE_DISCONNECTED); }
 
-    public void playDtmfTone(char digit) {}
+    public int holds,unholds,merges,tones,stops;public char lastTone;
+    private final java.util.List<Call> conferenceable=new java.util.ArrayList<>();
+    public java.util.List<Call> getConferenceableCalls(){return conferenceable;}
+    public void hold(){holds++;setStateForTest(STATE_HOLDING);}
+    public void unhold(){unholds++;setStateForTest(STATE_ACTIVE);}
+    public void conference(Call other){if(!conferenceable.contains(other))throw new IllegalArgumentException();merges++;}
+    public void playDtmfTone(char digit) {tones++;lastTone=digit;}
 
-    public void stopDtmfTone() {}
+    public void stopDtmfTone() {stops++;}
 }

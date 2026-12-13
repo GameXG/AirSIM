@@ -115,19 +115,25 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
         return request("muted", new JSONObject().put("muted", muted));
     }
 
+    @Override public String setLocalOutputMuted(boolean muted, String transport, String policy) throws Exception {
+        return request("output_policy", new JSONObject().put("muted", muted)
+                .put("transport", transport).put("policy", policy));
+    }
+
     @Override public String audioSnapshot() throws Exception {
         return request("audio_snapshot", new JSONObject());
     }
 
-    String ensureDialerRole() throws Exception {
-        return request("ensure_dialer_role", new JSONObject());
+    @Override public void renewIsolationLease() throws Exception {
+        request("renew_isolation", new JSONObject());
     }
 
-    String sendSms(String destination, String body, int subscriptionId) throws Exception {
-        return request("send_sms", new JSONObject()
-                .put("destination", destination)
-                .put("body", body)
-                .put("subscription_id", subscriptionId));
+    String handsfreePermit(int port) throws Exception {
+        return request("handsfree_permit", new JSONObject().put("port", port));
+    }
+
+    String ensureDialerRole() throws Exception {
+        return request("ensure_dialer_role", new JSONObject());
     }
 
     private String request(String op, JSONObject args) throws Exception {

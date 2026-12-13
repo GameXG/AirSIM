@@ -2,6 +2,11 @@ package com.airsim.phonecontrol;
 
 public final class CoreTests {
     public static void main(String[] args) throws Exception {
+        assertEquals("jDibwkIUVIvvdoIXT0eaJn0l4zNz-U-HJxitic-U6xo", DirectGatewayRoutes.pairingAcknowledgement(
+                new byte[]{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31}, "session-one", "client-key", "android-A",
+                "{\"device_id\":\"iphone-air\",\"e2e_key\":\"synthetic-test-key\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertFailedPCMStartupCanRetryWithoutLosingPermissionChannel();
+        assertGatewayListenerCannotMaskFailedStandalonePCM();
         byte[] routeSecret = new byte[32];
         for (int index = 0; index < routeSecret.length; index++) routeSecret[index] = (byte) index;
         assertEquals("hQLACWxrSaTjg3tib03xCffgi2LQfdBAV_HLMPmj3hI",
@@ -766,6 +771,10 @@ public final class CoreTests {
 	}
 
 	private static void assertVoBLEPairingAndReplay() throws Exception {
+        assertEquals("ed3246738f539a33794495649c016ab0", PairingCrypto.hex(
+                com.airsim.phonecontrol.voble.VoBLEPairingManager.addressRecoveryTag(
+                        filledBytes(32, 1), "challenge-fixture", "recovery-fixture",
+                        filledBytes(32, 2), filledBytes(32, 3))));
 		byte[] androidPrivate = new byte[32];
 		byte[] iphonePrivate = new byte[32];
 		for (int index = 0; index < 32; index++) {
@@ -856,6 +865,14 @@ public final class CoreTests {
 				reconnectChallenge.androidIdentity(), reconnectChallenge.androidPublicKey(),
 				iphonePublic, reconnectChallenge.androidNonce(), filledBytes(32, 0x33));
 		byte[] oldPairingKey = store.load("samsung-new");
+        byte[] proof = manager.addressRecoveryProof(reconnectChallenge);
+        assertTrue(java.util.Arrays.equals(proof,
+            com.airsim.phonecontrol.voble.VoBLEPairingManager.addressRecoveryTag(oldPairingKey,
+                reconnectChallenge.id(), reconnectChallenge.androidIdentity(),
+                reconnectChallenge.androidPublicKey(), reconnectChallenge.androidNonce())));
+        assertTrue(java.util.Arrays.equals(oldPairingKey, store.load("samsung-new")));
+        assertTrue(manager.addressRecoveryProof(manager.begin("unpaired-device", now)) == null);
+
 		var reconnected = manager.confirmReconnect(
 				reconnectChallenge.id(), iphonePublic, filledBytes(32, 0x33),
 				com.airsim.phonecontrol.voble.VoBLEPairingManager.reconnectTag(
@@ -1089,7 +1106,47 @@ public final class CoreTests {
 				synchronized (input) { input.notifyAll(); }
 			}
 		}
-		BlockingDuplex duplex = new BlockingDuplex();
+        BlockingDuplex rxDuplex = new BlockingDuplex();
+        var rxIdentity = new com.airsim.phonecontrol.voble.VoBLEMediaSession.Identity("early", 2);
+        var rxKey = com.airsim.phonecontrol.voble.VoBLEMediaSession.earlyMediaKey(key, "11111111-1111-4111-8111-111111111111");
+        assertTrue(!java.util.Arrays.equals(key, rxKey));
+        assertTrue(!java.util.Arrays.equals(rxKey, com.airsim.phonecontrol.voble.VoBLEMediaSession.earlyMediaKey(key, "22222222-2222-4222-8222-222222222222")));
+        assertEquals("3a567c3aa24c0eeb769bb2dde0cfa83a8d1e73e91417202deef504f11698c6fd", java.util.HexFormat.of().formatHex(rxKey));
+        var rxMedia = new com.airsim.phonecontrol.voble.VoBLEMediaSession(standalone,
+                endpoint -> com.airsim.phonecontrol.voble.VoBLEPCMBridgeSession.open(endpoint, ignored -> rxDuplex, true), packet -> true);
+        rxMedia.start(rxIdentity, rxKey);
+        assertTrue(rxMedia.ready());
+        assertTrue(!rxMedia.onUplinkFragment(rxIdentity, new byte[]{1}));
+        assertEquals("AIRSIMRX01\n", new String(rxDuplex.output.toByteArray(), java.nio.charset.StandardCharsets.US_ASCII));
+        byte[] feedbackTag = com.airsim.phonecontrol.voble.VoBLEMediaSession.encrypt(
+                new byte[0], rxKey, true, 2, 0, 0).authenticationTag();
+        var feedbackPacket = new com.airsim.phonecontrol.voble.VoBLEProtocol.AudioPacket(
+                0, com.airsim.phonecontrol.voble.VoBLEProtocol.CODEC_G711_MULAW, 2, 0, 0, new byte[0], feedbackTag);
+        byte[] feedbackWire = com.airsim.phonecontrol.voble.VoBLEProtocol.encodeAudioFragments(feedbackPacket, 247).get(0);
+        assertTrue(!rxMedia.onUplinkFragment(rxIdentity, feedbackWire)); // legacy: no negotiation
+        rxMedia.setEarlyKeepaliveEnabled(true);
+        assertTrue(!rxMedia.onUplinkFragment(new com.airsim.phonecontrol.voble.VoBLEMediaSession.Identity("other", 2), feedbackWire));
+        byte[] tamperedFeedback = feedbackWire.clone(); tamperedFeedback[tamperedFeedback.length - 1] ^= 1;
+        assertTrue(!rxMedia.onUplinkFragment(rxIdentity, tamperedFeedback));
+        assertTrue(rxMedia.onUplinkFragment(rxIdentity, feedbackWire));
+        assertTrue(!rxMedia.onUplinkFragment(rxIdentity, feedbackWire)); // replay
+        var forbiddenAudio = com.airsim.phonecontrol.voble.VoBLEMediaSession.encrypt(ulaw, rxKey, true, 1, 1, 160);
+        var forbiddenPacket = new com.airsim.phonecontrol.voble.VoBLEProtocol.AudioPacket(0,
+                com.airsim.phonecontrol.voble.VoBLEProtocol.CODEC_G711_MULAW, 1, 1, 160,
+                forbiddenAudio.payload(), forbiddenAudio.authenticationTag());
+        assertTrue(!rxMedia.onUplinkFragment(rxIdentity,
+                com.airsim.phonecontrol.voble.VoBLEProtocol.encodeAudioFragments(forbiddenPacket, 247).get(0)));
+        var invalidFeedback = com.airsim.phonecontrol.voble.VoBLEMediaSession.encrypt(ulaw, rxKey, true, 2, 1, 160);
+        var invalidPacket = new com.airsim.phonecontrol.voble.VoBLEProtocol.AudioPacket(0,
+                com.airsim.phonecontrol.voble.VoBLEProtocol.CODEC_G711_MULAW, 2, 1, 160,
+                invalidFeedback.payload(), invalidFeedback.authenticationTag());
+        assertTrue(!rxMedia.onUplinkFragment(rxIdentity,
+                com.airsim.phonecontrol.voble.VoBLEProtocol.encodeAudioFragments(invalidPacket, 247).get(0)));
+        assertEquals("AIRSIMRX01\n", new String(rxDuplex.output.toByteArray(), java.nio.charset.StandardCharsets.US_ASCII));
+        assertEquals(0L, rxMedia.stats().uplinkFrames());
+        rxMedia.stop(); assertTrue(rxDuplex.closed);
+        assertTrue(!rxMedia.onUplinkFragment(rxIdentity, feedbackWire));
+        BlockingDuplex duplex = new BlockingDuplex();
 		var identity = new com.airsim.phonecontrol.voble.VoBLEMediaSession.Identity("call-media", 3);
 		var media = new com.airsim.phonecontrol.voble.VoBLEMediaSession(
 				standalone,
@@ -1113,7 +1170,14 @@ public final class CoreTests {
 		while (duplex.output.size() < "AIRSIMPCM1\n".length() + 320
 				&& System.currentTimeMillis() < deadline) Thread.sleep(5);
 		assertTrue(duplex.output.size() >= "AIRSIMPCM1\n".length() + 320);
+        deadline = System.currentTimeMillis() + 1000;
+        while(PCMRelayTelemetry.sample("call-media").upBytes()<320 && System.currentTimeMillis()<deadline)Thread.sleep(5);
+        assertEquals(320L,PCMRelayTelemetry.sample("call-media").upBytes());
+        assertEquals("VoBLE",PCMRelayTelemetry.sample("call-media").transport());
+        media.bindDiagnosticCall("real-telecom-call");
+        assertEquals(320L,PCMRelayTelemetry.sample("real-telecom-call").upBytes());
 		media.stop();
+        assertTrue(!PCMRelayTelemetry.sample("real-telecom-call").active());
 		assertTrue(duplex.closed);
 		assertTrue(!media.ready());
 
@@ -1138,6 +1202,7 @@ public final class CoreTests {
 		}
 		assertTrue(notificationAttempts.get() > 1);
 		assertTrue(retryMedia.stats().droppedFrames() >= 1);
+        assertEquals(0L,PCMRelayTelemetry.sample("call-retry").downBytes());
 		retryMedia.stop();
 	}
 
@@ -1450,6 +1515,51 @@ public final class CoreTests {
 		reconnecting.connect(transport);
 		assertTrue(reconnecting.bridgeRunning());
 	}
+
+    private static void assertFailedPCMStartupCanRetryWithoutLosingPermissionChannel() throws Exception {
+        var coordinator = new PrivilegedBridgeCoordinator();
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var statusFails = new java.util.concurrent.atomic.AtomicBoolean();
+        var transport = new PrivilegedBridgeCoordinator.Transport() {
+            public String startBridge() throws Exception {
+                if (attempts.incrementAndGet() == 1) throw new java.io.IOException("PCM startup failed");
+                return "uid=2000 pcm=running";
+            }
+            public String status() throws Exception {
+                if (statusFails.get()) throw new java.io.IOException("status unavailable");
+                return "uid=2000 pcm=stopped";
+            }
+            public String setLocalOutputMuted(boolean muted) { return "restored"; }
+        };
+        try { coordinator.connect(transport); throw new AssertionError("startup unexpectedly succeeded"); }
+        catch (java.io.IOException expected) {}
+        assertTrue(coordinator.connected());
+        assertTrue(!coordinator.bridgeRunning());
+        long generation = coordinator.connectionGeneration();
+        coordinator.startBridge();
+        assertTrue(coordinator.connected() && coordinator.bridgeRunning());
+        assertTrue(generation == coordinator.connectionGeneration());
+        statusFails.set(true);
+        try { coordinator.refreshStatus(); throw new AssertionError("status query unexpectedly succeeded"); }
+        catch (java.io.IOException expected) {}
+        assertTrue(coordinator.connected() && !coordinator.bridgeRunning());
+        statusFails.set(false);
+        coordinator.refreshStatus();
+        assertTrue(!coordinator.bridgeRunning());
+        coordinator.disconnect();
+        try { coordinator.startBridge(); throw new AssertionError("disconnected retry unexpectedly succeeded"); }
+        catch (java.io.IOException expected) {}
+        assertEquals(2, attempts.get());
+    }
+
+    private static void assertGatewayListenerCannotMaskFailedStandalonePCM() {
+        assertTrue(!VoWLANNetworkPolicy.pcmBackendReady(true, false, true, true));
+        assertTrue(!VoWLANNetworkPolicy.pcmBackendReady(true, false, false, true));
+        assertTrue(VoWLANNetworkPolicy.pcmBackendReady(true, true, false, false));
+        assertTrue(VoWLANNetworkPolicy.pcmBackendReady(false, false, true, false));
+        assertTrue(VoWLANNetworkPolicy.pcmBackendReady(false, false, false, true));
+        assertTrue(!VoWLANNetworkPolicy.pcmBackendReady(false, false, false, false));
+    }
 
 	private static void assertVoWLANFailedRejectPreservesCallOwnership() {
 		assertTrue(VoWLANControlPolicy.ownsCallAfterResponse(

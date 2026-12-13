@@ -23,8 +23,18 @@ assert_contains "$ROOT/../android/phone-control-app/src/com/airsim/phonecontrol/
   'standalone DTMF must preserve the explicitly requested published call identity'
 
 S="$ROOT/../android/phone-control-app/src/com/airsim/phonecontrol/StandaloneAgentService.java"
+assert_contains "$S" 'START_GATE.request(' \
+  'agent service start must be idempotent while the service is already running'
+assert_contains "$S" 'START_GATE.created(this);' \
+  'agent service start must collapse concurrent start requests'
 assert_contains "$S" 'registrationRecovery.takeResync(' \
   'registration sync must honour relay 401 recovery'
+assert_contains "$S" 'relay.postJSON(registration, "/v1/devices/register", payload, 15_000);' \
+  'registration sync must upload only the fields the Relay reads'
+assert_contains "$S" 'RelayRegistrationPayload.forRelay(snapshot.registration())' \
+  'manual heartbeat must upload only the fields the Relay reads'
+assert_contains "$S" 'RelayRegistrationPayload.syncKey(registration).hashCode()' \
+  'a new Relay URL must re-register at once'
 assert_contains "$S" 'registrationRecovery.onFailure(heartbeatError' \
   'heartbeat 401 must request re-registration'
 assert_contains "$S" 'registrationRecovery.onFailure(error, android.os.SystemClock.elapsedRealtime());' \
@@ -80,11 +90,27 @@ assert_contains "$M" 'if (descriptor != null && !CloudCallTarget.owns(descriptor
 assert_contains "$M" 'try { event = new JSONObject(encoded); } catch (Exception ignored) { return; }' \
   'an unparsable dropped event must not escape the event worker'
 
+W="$ROOT/../android/phone-control-app/src/com/airsim/phonecontrol/VoWLANGatewayService.java"
+assert_contains "$W" 'START_GATE.request(' \
+  'VoWLAN service start must be idempotent while the service is already running'
+B="$ROOT/../android/phone-control-app/src/com/airsim/phonecontrol/voble/VoBLEGatewayService.java"
+assert_contains "$B" 'active.recoveryRequest.request(' \
+  'VoBLE service start must be idempotent while the service is already running'
+
 assert_contains "$MANIFEST" 'package="com.airsim.phonecontrol.standalone"' \
   'standalone package id is missing'
-assert_contains "$MANIFEST" 'android:versionCode="126"' \
-  'standalone version code does not match the current candidate build'
-assert_contains "$MANIFEST" 'android:versionName="0.9.8.21"' \
+python3 - "$MANIFEST" "$ROOT/../android/phone-control-app/AndroidManifest.xml" <<'VERSION_CHECK'
+import sys
+import xml.etree.ElementTree as ET
+android = "{http://schemas.android.com/apk/res/android}"
+standalone, bridge = (ET.parse(path).getroot() for path in sys.argv[1:])
+code = standalone.get(android + "versionCode", "")
+if not code.isdecimal() or int(code) <= 0 or code != bridge.get(android + "versionCode"):
+    raise SystemExit("FAIL: Standalone and bridge APK version codes must be positive and match")
+if standalone.get(android + "versionName") != bridge.get(android + "versionName"):
+    raise SystemExit("FAIL: Standalone and bridge APK version names must match")
+VERSION_CHECK
+assert_contains "$MANIFEST" 'android:versionName="0.9.10"' \
   'standalone version name does not match the current Android candidate'
 assert_contains "$MANIFEST" 'com.airsim.phonecontrol.STANDALONE_AGENT' \
   'standalone runtime flag is missing'
@@ -120,6 +146,14 @@ assert_contains "$ROOT/../android/phone-control-app/src/com/airsim/phonecontrol/
 "$ROOT/../android/phone-audio-bridge/build.sh"
 
 "$ROOT/build.sh" >/dev/null
+# JVM tests use Java 17. Check the actual DEX as well: the SDK's D8 leaves
+# Stream.toList unmodified, which terminates periodic sampling on API 29–33.
+DEXDUMP="${ANDROID_SDK_ROOT:-/opt/homebrew/share/android-commandlinetools}/build-tools/35.0.0/dexdump"
+"$DEXDUMP" -d "$ROOT/build/android/dex/classes.dex" | LC_ALL=C awk '
+    /Class descriptor/ { flow = ($0 ~ /phonecontrol\/CallDiagnostic(s|Flow)/) }
+    flow && /Ljava\/util\/stream\/Stream;.toList:/ { bad = 1 }
+    END { if (bad) { print "FAIL: call diagnostics require API 34 Stream.toList"; exit 1 } }
+'
 sh "$ROOT/../android/phone-control-app/test-cloud-call.sh"
 sh "$ROOT/../android/phone-control-app/test-gateway-lifecycle.sh"
 sh "$ROOT/../android/phone-control-app/test-owned-dial.sh"
@@ -136,4 +170,5 @@ fi
 JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home} \
   JAVA_OPTS="${JAVA_OPTS:-} -Dcom.android.sdklib.toolsdir=$SDK/cmdline-tools/latest" \
   "$APKANALYZER" manifest print "$APK" | python3 "$ROOT/test/verify_dialer_manifest.py"
+sh "$ROOT/../android/phone-control-app/test-local-phone.sh"
 echo "Standalone Bridge tests passed"

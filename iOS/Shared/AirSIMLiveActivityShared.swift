@@ -1,6 +1,7 @@
 import ActivityKit
 import AppIntents
 import Foundation
+import SwiftUI
 
 /// 主 App 与灵动岛扩展共享的活动数据，字段必须保持精简且可编码。
 struct AirSIMCallActivityAttributes: ActivityAttributes {
@@ -34,7 +35,8 @@ struct AirSIMCallActivityAttributes: ActivityAttributes {
         let startedAt: Date
         let transport: Transport?
         /// 模块 SIM 的蜂窝状态；只在待机状态显示，离线与通话状态不携带旧快照。
-        let signalDBM: Int?
+        var signalDBM: Int?
+        let signalObservedAt: Date?
         let operatorName: String?
         let networkMode: String?
         let radioBand: String?
@@ -43,26 +45,36 @@ struct AirSIMCallActivityAttributes: ActivityAttributes {
         /// 当前用于拨号和媒体路由的 Android Agent。字段保持可选，以兼容旧版 Relay
         /// 推送的 ContentState，并避免升级时让已存在的 Live Activity 解码失败。
         let agentDeviceName: String?
-        let agentPhoneNumber: String?
+        var agentPhoneNumber: String?
         let agentKind: String?
         let pairedAgentCount: Int?
         let vowlanOnline: Bool?
         let bluetoothOnline: Bool?
         let cloudOnline: Bool?
-        /// 排序后的完整待机列表；页码由主人 App 维护。可选以兼容旧版 ContentState。
-        let agents: [AgentSummary]?
-        /// 0-based 当前页；每页最多 5 台。旧版没有该字段时按第 1 页处理。
+        /// 当前页设备；旧版为完整列表，由 agentsArePage 区分。
+        var agents: [AgentSummary]?
+        /// 0-based 当前页；旧版没有该字段时按第 1 页处理。
         let agentPage: Int?
+        var agentsArePage: Bool? = nil
+        var agentPageSize: Int? = nil
+        var agentSIMSignals: [SIMSignalSummary]? = nil
+        var signalAgentCount: Int? = nil
+        /// The publishing app owns these choices. A re-signed extension may not
+        /// share its UserDefaults container and must not silently hide approved data.
+        var simNumbersVisible: Bool? = nil
+        var simSignalsVisible: Bool? = nil
+        var simNumberPrivacyEnabled: Bool? = nil
 
         struct AgentSummary: Codable, Hashable, Identifiable {
             let id: String
             let name: String
-            let phoneNumber: String?
+            var phoneNumber: String?
             let agentKind: String?
             let vowlanOnline: Bool
             let bluetoothOnline: Bool
             let cloudOnline: Bool
             let isCurrent: Bool
+            var simSignals: [SIMSignalSummary]? = nil
 
             var transport: Transport? {
                 if vowlanOnline { return .vowlan }
@@ -80,6 +92,7 @@ struct AirSIMCallActivityAttributes: ActivityAttributes {
             startedAt: Date,
             transport: Transport? = nil,
             signalDBM: Int? = nil,
+            signalObservedAt: Date? = nil,
             operatorName: String? = nil,
             networkMode: String? = nil,
             radioBand: String? = nil,
@@ -93,7 +106,14 @@ struct AirSIMCallActivityAttributes: ActivityAttributes {
             bluetoothOnline: Bool? = nil,
             cloudOnline: Bool? = nil,
             agents: [AgentSummary]? = nil,
-            agentPage: Int? = nil
+            agentPage: Int? = nil,
+            agentsArePage: Bool? = nil,
+            agentSIMSignals: [SIMSignalSummary]? = nil,
+            signalAgentCount: Int? = nil,
+            simNumbersVisible: Bool? = nil,
+            simSignalsVisible: Bool? = nil,
+            agentPageSize: Int? = nil,
+            simNumberPrivacyEnabled: Bool? = nil
         ) {
             self.callID = callID
             self.number = number
@@ -102,6 +122,7 @@ struct AirSIMCallActivityAttributes: ActivityAttributes {
             self.startedAt = startedAt
             self.transport = transport
             self.signalDBM = signalDBM
+            self.signalObservedAt = signalObservedAt
             self.operatorName = operatorName
             self.networkMode = networkMode
             self.radioBand = radioBand
@@ -116,6 +137,13 @@ struct AirSIMCallActivityAttributes: ActivityAttributes {
             self.cloudOnline = cloudOnline
             self.agents = agents
             self.agentPage = agentPage
+            self.agentsArePage = agentsArePage
+            self.agentSIMSignals = agentSIMSignals
+            self.signalAgentCount = signalAgentCount
+            self.simNumbersVisible = simNumbersVisible
+            self.simSignalsVisible = simSignalsVisible
+            self.agentPageSize = agentPageSize
+            self.simNumberPrivacyEnabled = simNumberPrivacyEnabled
         }
 
         enum Phase: String, Codable, Hashable {
@@ -143,12 +171,119 @@ struct AirSIMCallActivityAttributes: ActivityAttributes {
 }
 
 extension AirSIMCallActivityAttributes.ContentState {
-    /// ActivityKit 的 stale 只表示主 App 暂时没有提交新内容，不能证明 Agent 离线。
-    /// 模块离线由主 App 的真实 HTTP 探测失败显式写入 `.offline`。
-    func liveActivityDisplayState(isStale: Bool) -> Self {
-        // CallKit exclusively owns in-call UI. Even an activity created by an older
-        // build must never render a call phase, timer or hangup button.
-        guard phase == .incoming || phase == .active || phase == .held else { return self }
+    var simSignalExpirationDate: Date? {
+        let rows = (agentSIMSignals ?? []) + (agents ?? []).flatMap { $0.simSignals ?? [] }
+        let radioExpiry = signalDBM == nil ? nil : signalObservedAt?.addingTimeInterval(60)
+        return (rows.compactMap { $0.signal?.expiresAt } + [radioExpiry].compactMap { $0 }).min()
+    }
+
+    func freshSignalDBM(at date: Date) -> Int? {
+        guard let signalDBM, (-140 ... -20).contains(signalDBM), let signalObservedAt,
+              (0..<60).contains(date.timeIntervalSince(signalObservedAt)) else { return nil }
+        return signalDBM
+    }
+
+    func lastKnownSignalDBM(at date: Date) -> Int? {
+        guard let signalDBM, (-140 ... -20).contains(signalDBM), let signalObservedAt,
+              signalObservedAt.timeIntervalSince1970 > 0,
+              date.timeIntervalSince(signalObservedAt) >= -60 else { return nil }
+        return signalDBM
+    }
+
+    func hidingPhoneNumbers() -> Self {
+        var display = self
+        display.simNumbersVisible = false
+        display.agentPhoneNumber = nil
+        display.agentSIMSignals = agentSIMSignals?.map { sim in
+            .init(id: sim.id, title: sim.title, signal: sim.signal, carrierName: sim.carrierName)
+        }
+        display.agents = agents?.map { agent in
+            var row = agent
+            row.phoneNumber = nil
+            row.simSignals = agent.simSignals?.map { sim in
+                .init(id: sim.id, title: sim.title, signal: sim.signal, carrierName: sim.carrierName)
+            }
+            return row
+        }
+        return display
+    }
+
+    func applyingSIMVisibility(showNumbers: Bool, showSignals: Bool, privacyMode: Bool = false) -> Self {
+        var display = showNumbers ? self : hidingPhoneNumbers()
+        display.simNumbersVisible = showNumbers
+        display.simSignalsVisible = showSignals
+        display.simNumberPrivacyEnabled = privacyMode
+        if showNumbers, privacyMode {
+            display.agentPhoneNumber = LiveActivityNumberPrivacyPreference.mask(display.agentPhoneNumber)
+            display.agentSIMSignals = display.agentSIMSignals?.map { sim in
+                var row = sim; row.phoneNumber = LiveActivityNumberPrivacyPreference.mask(sim.phoneNumber)
+                return row
+            }
+            display.agents = display.agents?.map { agent in
+                var row = agent
+                row.phoneNumber = LiveActivityNumberPrivacyPreference.mask(agent.phoneNumber)
+                row.simSignals = agent.simSignals?.map { sim in
+                    var value = sim; value.phoneNumber = LiveActivityNumberPrivacyPreference.mask(sim.phoneNumber)
+                    return value
+                }
+                return row
+            }
+        }
+        if !showSignals {
+            display.signalDBM = nil
+            display.signalAgentCount = 0
+            display.agentSIMSignals = display.agentSIMSignals?.map { sim in
+                .init(id: sim.id, title: sim.title, signal: nil, phoneNumber: sim.phoneNumber, carrierName: sim.carrierName)
+            }
+            display.agents = display.agents?.map { agent in
+                var row = agent
+                row.simSignals = agent.simSignals?.map { sim in
+                    .init(id: sim.id, title: sim.title, signal: nil, phoneNumber: sim.phoneNumber, carrierName: sim.carrierName)
+                }
+                return row
+            }
+        }
+        return display
+    }
+
+    /// New activities carry the user's choice with the already-filtered data.
+    /// Shared defaults are only a fallback for older or server-created activities.
+    func resolvingSIMVisibility(fallbackNumbers: Bool, fallbackSignals: Bool, fallbackPrivacy: Bool = true) -> Self {
+        applyingSIMVisibility(showNumbers: simNumbersVisible ?? fallbackNumbers,
+                              showSignals: simSignalsVisible ?? fallbackSignals,
+                              privacyMode: simNumberPrivacyEnabled ?? fallbackPrivacy)
+    }
+
+    func compactCurrentSIMSignals(at date: Date) -> [SIMSignalSummary] {
+        guard simSignalsVisible != false else { return [] }
+        if let current = agents?.first(where: \.isCurrent) {
+            guard current.transport != nil else { return [] }
+            return (current.simSignals ?? agentSIMSignals ?? [])
+                .filter { $0.signal?.lastKnownLevel(at: date) != nil }
+        }
+        guard vowlanOnline == true || bluetoothOnline == true || cloudOnline == true else { return [] }
+        return (agentSIMSignals ?? []).filter { $0.signal?.lastKnownLevel(at: date) != nil }
+    }
+
+    var hasCurrentSIMRoster: Bool {
+        agents?.first(where: \.isCurrent)?.simSignals != nil || agentSIMSignals != nil
+    }
+
+    /// System suspension is not a zero signal measurement. Retain the last valid
+    /// sample; views dim it and name it "最近信号" after its freshness expires.
+    func liveActivityDisplayState(isStale: Bool, at date: Date = Date()) -> Self {
+        var display = self
+        display.signalDBM = lastKnownSignalDBM(at: date)
+        if isStale {
+            display.agentSIMSignals = agentSIMSignals?.map { $0.signal?.lastKnownLevel(at: date) == nil ? $0.withoutSignal : $0 }
+            display.agents = agents?.map { agent in
+                var row = agent
+                row.simSignals = agent.simSignals?.map { $0.signal?.lastKnownLevel(at: date) == nil ? $0.withoutSignal : $0 }
+                return row
+            }
+        }
+        // CallKit owns the in-call UI, including activities restored from older builds.
+        guard phase == .incoming || phase == .active || phase == .held else { return display }
         return Self(
             callID: "",
             number: "",
@@ -156,35 +291,58 @@ extension AirSIMCallActivityAttributes.ContentState {
             phase: .standby,
             startedAt: startedAt,
             transport: transport,
-            agentDeviceName: agentDeviceName,
-            agentPhoneNumber: agentPhoneNumber,
-            agentKind: agentKind,
+            agentDeviceName: display.agentDeviceName,
+            agentPhoneNumber: display.agentPhoneNumber,
+            agentKind: display.agentKind,
             pairedAgentCount: pairedAgentCount,
             vowlanOnline: vowlanOnline,
             bluetoothOnline: bluetoothOnline,
             cloudOnline: cloudOnline,
-            agents: agents,
-            agentPage: agentPage
+            agents: display.agents,
+            agentPage: agentPage,
+            agentsArePage: agentsArePage,
+            agentSIMSignals: display.agentSIMSignals,
+            signalAgentCount: display.signalAgentCount,
+            simNumbersVisible: display.simNumbersVisible,
+            simSignalsVisible: display.simSignalsVisible,
+            agentPageSize: agentPageSize,
+            simNumberPrivacyEnabled: display.simNumberPrivacyEnabled
         )
     }
 }
 
 enum LiveActivityAgentPaging {
-    static let pageSize = 3
-
-    static func pageCount(for total: Int) -> Int {
-        max(1, (max(0, total) + pageSize - 1) / pageSize)
+    static func capacity(showNumbers: Bool, signals: [[SIMSignalSummary]]) -> Int {
+        // Two rows: three columns for signals, two columns for readable numbers.
+        let hasNumbers = signals.contains { $0.contains { $0.phoneNumber?.isEmpty == false } }
+        return showNumbers && hasNumbers ? 4 : 6
     }
 
-    static func pageIndex(_ requested: Int?, for total: Int) -> Int {
-        min(max(0, requested ?? 0), pageCount(for: total) - 1)
+    static func normalizedSize(_ size: Int?) -> Int {
+        guard let size, (2...6).contains(size) else { return 2 }
+        return size
     }
 
-    static func slice<T>(_ values: [T], requestedPage: Int?) -> [T] {
-        let page = pageIndex(requestedPage, for: values.count)
-        let start = page * pageSize
+    static func columns(pageSize: Int, count: Int) -> Int {
+        let preferred = pageSize >= 6 ? 3 : pageSize >= 4 ? 2 : 1
+        return max(1, min(preferred, count))
+    }
+
+    static func pageCount(for total: Int, pageSize: Int = 2) -> Int {
+        let size = normalizedSize(pageSize)
+        return max(1, (max(0, total) + size - 1) / size)
+    }
+
+    static func pageIndex(_ requested: Int?, for total: Int, pageSize: Int = 2) -> Int {
+        min(max(0, requested ?? 0), pageCount(for: total, pageSize: pageSize) - 1)
+    }
+
+    static func slice<T>(_ values: [T], requestedPage: Int?, pageSize: Int = 2) -> [T] {
+        let size = normalizedSize(pageSize)
+        let page = pageIndex(requestedPage, for: values.count, pageSize: size)
+        let start = page * size
         guard start < values.count else { return [] }
-        return Array(values[start..<min(values.count, start + pageSize)])
+        return Array(values[start..<min(values.count, start + size)])
     }
 }
 
@@ -196,6 +354,106 @@ enum LiveActivityVisualPolicy {
         case .standby, .cloudStandby, .incoming, .active, .held, .offline:
             return true
         }
+    }
+}
+
+/// Shared by the expanded island and lock screen; each device remains a full tap target.
+struct AirSIMAgentGrid: View {
+    let agents: [AirSIMCallActivityAttributes.ContentState.AgentSummary]
+    let pageSize: Int
+    var totalDeviceCount: Int? = nil
+
+    var body: some View {
+        let count = LiveActivityAgentPaging.columns(pageSize: pageSize, count: agents.count)
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: count), spacing: 5) {
+            ForEach(agents) { agent in
+                if #available(iOS 17.0, *) {
+                    Button(intent: SelectAirSIMAgentIntent(agentID: agent.id)) { tile(agent) }
+                        .buttonStyle(.plain)
+                } else {
+                    tile(agent)
+                }
+            }
+        }
+    }
+
+    private func tile(_ agent: AirSIMCallActivityAttributes.ContentState.AgentSummary) -> some View {
+        let mark = LiveActivityConnectionMark.resolve(agent)
+        let rows = agent.simSignals ?? []
+        let hasNumbers = rows.contains { $0.phoneNumber?.isEmpty == false }
+        let hasCarriers = rows.contains { $0.carrierName?.isEmpty == false }
+        let singleDevice = (totalDeviceCount ?? agents.count) == 1
+        return VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 4) {
+                LiveActivityConnectionIcon(mark: mark, size: 12)
+                    .accessibilityHidden(true)
+                Text(agent.name)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(agent.transport == nil ? Color.white.opacity(0.55) : .white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            SIMSignalStrip(signals: rows, date: Date(), available: agent.transport != nil,
+                           usesSlotBadge: true, inline: singleDevice || (!hasNumbers && !hasCarriers),
+                           retainsLastKnown: true, showsCarrier: true, equalColumns: singleDevice)
+                .foregroundStyle(.white)
+            if !hasNumbers, let number = agent.phoneNumber, !number.isEmpty {
+                Text(LiveActivityNumberFormatter.display(number))
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .privacySensitive()
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(agent.isCurrent ? Color.green.opacity(0.12) : Color.white.opacity(0.045),
+                    in: RoundedRectangle(cornerRadius: 9))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(agent.isCurrent ? Color.green.opacity(0.38) : Color.clear, lineWidth: 0.7)
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(agent.name)，\(mark.title)\(agent.isCurrent ? "，当前设备" : "")")
+    }
+}
+
+enum LiveActivitySIMNumberPreference {
+    static let key = "airsim.live-activity-show-sim-numbers"
+
+    static let defaults: UserDefaults = {
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "AirSIMWidgetAppGroup") as? String,
+              group.hasPrefix("group."), !group.contains("$("),
+              let shared = UserDefaults(suiteName: group) else { return .standard }
+        return shared
+    }()
+
+    static var isEnabled: Bool { defaults.bool(forKey: key) }
+}
+
+enum LiveActivityNumberPrivacyPreference {
+    static let key = "airsim.live-activity-number-privacy"
+    static var isEnabled: Bool { isEnabled(defaults: LiveActivitySIMNumberPreference.defaults) }
+    static func isEnabled(defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? true
+    }
+    /// Idempotent, and applied before ActivityKit publication, including accessibility data.
+    static func mask(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let digits = value.filter { $0.isASCII && $0.isNumber }
+        guard !digits.isEmpty else { return nil }
+        return "•••• " + digits.suffix(4)
+    }
+}
+
+enum LiveActivitySIMSignalPreference {
+    static let key = "airsim.live-activity-show-sim-signals"
+
+    static var isEnabled: Bool {
+        LiveActivitySIMNumberPreference.defaults.object(forKey: key) as? Bool ?? true
     }
 }
 
@@ -481,3 +739,118 @@ enum LiveActivityNumberFormatter {
     }
 }
 
+
+// Presentation only: these cases are never encoded into an ActivityKit/APNs payload.
+// “Dual local” means both local links are available, not simultaneous audio routing.
+enum LiveActivityConnectionMark: CaseIterable {
+    case vowlan, bluetooth, dualLocal, cloud, offline, unknown
+
+    var title: String {
+        switch self {
+        case .vowlan: return "VoWLAN"
+        case .bluetooth: return "VoBLE"
+        case .dualLocal: return "VoWLAN + VoBLE"
+        case .cloud: return "云端"
+        case .offline: return "离线"
+        case .unknown: return "连接方式未知"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .vowlan, .dualLocal: return .green
+        case .bluetooth: return Color(red: 0.30, green: 0.66, blue: 1)
+        case .cloud: return .cyan
+        case .offline, .unknown: return .gray
+        }
+    }
+
+    static func resolve(_ state: AirSIMCallActivityAttributes.ContentState) -> Self {
+        if state.phase == .offline { return .offline }
+        if state.phase == .cloudStandby || state.transport == .cloud { return .cloud }
+        if state.vowlanOnline == true && state.bluetoothOnline == true { return .dualLocal }
+        // The selected transport remains authoritative; optional flags may be absent
+        // in older pushes. Never infer a selected cloud route from availability alone.
+        switch state.transport {
+        case .vowlan: return .vowlan
+        case .bluetooth: return .bluetooth
+        case .cloud: return .cloud
+        case nil:
+            if state.vowlanOnline == true { return .vowlan }
+            if state.bluetoothOnline == true { return .bluetooth }
+            if state.cloudOnline == true { return .cloud }
+            return .unknown
+        }
+    }
+
+    static func resolve(_ agent: AirSIMCallActivityAttributes.ContentState.AgentSummary) -> Self {
+        if agent.vowlanOnline && agent.bluetoothOnline { return .dualLocal }
+        if agent.vowlanOnline { return .vowlan }
+        if agent.bluetoothOnline { return .bluetooth }
+        if agent.cloudOnline { return .cloud }
+        return .offline
+    }
+}
+
+/// Shared by compact/minimal islands, the expanded badge and the device list.
+/// Fixed optical bounds avoid layout jumps; shape and accessibility labels also
+/// distinguish modes when color is unavailable. No animation or extra glass layer.
+struct LiveActivityConnectionIcon: View {
+    let mark: LiveActivityConnectionMark
+    var size: CGFloat = 18
+
+    var body: some View {
+        Group {
+            switch mark {
+            case .vowlan:
+                symbol("wifi")
+            case .bluetooth:
+                bluetooth(height: size)
+            case .dualLocal:
+                HStack(spacing: size * 0.13) {
+                    Image(systemName: "wifi")
+                        .font(.system(size: size * 0.72, weight: .semibold))
+                    bluetooth(height: size * 0.88)
+                }
+            case .cloud:
+                symbol("cloud")
+            case .offline:
+                symbol("wifi.slash")
+            case .unknown:
+                symbol("antenna.radiowaves.left.and.right")
+            }
+        }
+        .foregroundStyle(mark.color)
+        .frame(width: size * (mark == .dualLocal ? 1.55 : 1.25), height: size * 1.15)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(mark == .dualLocal ? "VoWLAN 与蓝牙均在线" : mark.title)
+    }
+
+    private func symbol(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: size, weight: .semibold))
+    }
+
+    private func bluetooth(height: CGFloat) -> some View {
+        BluetoothConnectionShape()
+            .stroke(style: StrokeStyle(lineWidth: max(1, height * 0.115), lineCap: .round, lineJoin: .round))
+            .frame(width: height * 0.52, height: height)
+    }
+}
+
+/// Bluetooth rune, drawn rather than using an unrelated radio/speaker SF Symbol.
+private struct BluetoothConnectionShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + rect.width * x, y: rect.minY + rect.height * y)
+        }
+        path.move(to: point(0.08, 0.25))
+        path.addLine(to: point(0.92, 0.75))
+        path.addLine(to: point(0.44, 0.98))
+        path.addLine(to: point(0.44, 0.02))
+        path.addLine(to: point(0.92, 0.25))
+        path.addLine(to: point(0.08, 0.75))
+        return path
+    }
+}

@@ -15,13 +15,13 @@ struct AirSIMLiveActivityBundle: WidgetBundle {
 struct AirSIMLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: AirSIMCallActivityAttributes.self) { context in
-            let state = context.state.liveActivityDisplayState(isStale: context.isStale)
+            let state = displayState(context)
             lockScreenView(state)
                 .foregroundStyle(.white)
                 .activityBackgroundTint(activityBackgroundTint(for: state))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
-            let state = context.state.liveActivityDisplayState(isStale: context.isStale)
+            let state = displayState(context)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     if usesAgentList(state) {
@@ -34,7 +34,8 @@ struct AirSIMLiveActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.center) {
                     if usesAgentList(state) {
-                        agentListCenter(state)
+                        // The current device is already marked in the list below.
+                        EmptyView()
                     } else {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(idleTitle(state))
@@ -69,11 +70,18 @@ struct AirSIMLiveActivityWidget: Widget {
             } compactTrailing: {
                 compactTrailingView(state)
             } minimal: {
-                Image(systemName: compactSymbolName(for: state))
-                    .foregroundStyle(tint(for: state.phase))
+                LiveActivityConnectionIcon(mark: connectionMark(for: state), size: 14)
             }
-            .keylineTint(tint(for: state.phase))
+            .keylineTint(connectionMark(for: state).color)
         }
+    }
+
+    private func displayState(_ context: ActivityViewContext<AirSIMCallActivityAttributes>) -> AirSIMCallActivityAttributes.ContentState {
+        let state = context.state.liveActivityDisplayState(isStale: context.isStale)
+        return state.resolvingSIMVisibility(
+            fallbackNumbers: LiveActivitySIMNumberPreference.isEnabled,
+            fallbackSignals: LiveActivitySIMSignalPreference.isEnabled,
+            fallbackPrivacy: LiveActivityNumberPrivacyPreference.isEnabled)
     }
 
     @ViewBuilder
@@ -81,11 +89,11 @@ struct AirSIMLiveActivityWidget: Widget {
         for state: AirSIMCallActivityAttributes.ContentState
     ) -> some View {
         if state.phase == .standby || state.phase == .cloudStandby {
-            statusMark(for: state.phase, size: 32)
+            statusMark(for: state, size: 32)
         } else if state.phase == .incoming || state.phase == .active || state.phase == .held {
             callerMark(size: 32)
         } else {
-            statusMark(for: state.phase, size: 32)
+            statusMark(for: state, size: 32)
         }
     }
 
@@ -93,14 +101,7 @@ struct AirSIMLiveActivityWidget: Widget {
     private func compactLeadingView(
         _ state: AirSIMCallActivityAttributes.ContentState
     ) -> some View {
-        if state.phase == .standby || state.phase == .cloudStandby {
-            Image(systemName: compactSymbolName(for: state))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(tint(for: state.phase))
-        } else {
-            Image(systemName: symbolName(for: state.phase))
-                .foregroundStyle(tint(for: state.phase))
-        }
+        LiveActivityConnectionIcon(mark: connectionMark(for: state), size: 17)
     }
 
     @ViewBuilder
@@ -115,7 +116,7 @@ struct AirSIMLiveActivityWidget: Widget {
         case .active, .incoming, .held:
             EmptyView()
         case .offline:
-            Text("离线")
+            Text("连接待确认")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
         }
@@ -139,11 +140,11 @@ struct AirSIMLiveActivityWidget: Widget {
         return VStack(spacing: callPhase ? 10 : 12) {
             HStack(spacing: 10) {
                 if state.phase == .standby || state.phase == .cloudStandby {
-                    statusMark(for: state.phase, size: 44)
+                    statusMark(for: state, size: 44)
                 } else if state.phase == .incoming || state.phase == .active || state.phase == .held {
                     callerMark(size: 44)
                 } else {
-                    statusMark(for: state.phase, size: 44)
+                    statusMark(for: state, size: 44)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(idleTitle(state))
@@ -222,8 +223,8 @@ struct AirSIMLiveActivityWidget: Widget {
         _ state: AirSIMCallActivityAttributes.ContentState
     ) -> some View {
         let count = agentCount(state)
-        let pages = LiveActivityAgentPaging.pageCount(for: count)
-        let page = LiveActivityAgentPaging.pageIndex(state.agentPage, for: count)
+        let pages = LiveActivityAgentPaging.pageCount(for: count, pageSize: state.agentPageSize ?? 2)
+        let page = LiveActivityAgentPaging.pageIndex(state.agentPage, for: count, pageSize: state.agentPageSize ?? 2)
         return HStack(spacing: 4) {
             if #available(iOS 17.0, *), pages > 1 {
                 Button(intent: SwitchAirSIMAgentIntent()) {
@@ -236,14 +237,16 @@ struct AirSIMLiveActivityWidget: Widget {
                 .buttonStyle(.plain)
                 .accessibilityLabel("切换到下一页 Android Agent")
             }
-            Text(pages > 1
-                ? "第 \(page + 1)/\(pages) 页 · 共 \(count) 台"
-                : "共 \(count) 台")
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.52))
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-                .allowsTightening(true)
+            if count > 0 {
+                Text(pages > 1
+                    ? "第 \(page + 1)/\(pages) 页 · 共 \(count) 台"
+                    : "共 \(count) 台")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.52))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .allowsTightening(true)
+            }
         }
     }
 
@@ -251,25 +254,13 @@ struct AirSIMLiveActivityWidget: Widget {
         _ state: AirSIMCallActivityAttributes.ContentState
     ) -> String {
         let count = agentCount(state)
-        let pages = LiveActivityAgentPaging.pageCount(for: count)
+        let pages = LiveActivityAgentPaging.pageCount(for: count, pageSize: state.agentPageSize ?? 2)
+        if count == 0 { return "打开 AirSIM 添加设备" }
         if pages > 1 {
-            let page = LiveActivityAgentPaging.pageIndex(state.agentPage, for: count)
+            let page = LiveActivityAgentPaging.pageIndex(state.agentPage, for: count, pageSize: state.agentPageSize ?? 2)
             return "第 \(page + 1)/\(pages) 页 · 右上角翻页"
         }
         return count > 1 ? "轻点设备，切换下一通拨号" : "Android Agent 列表"
-    }
-
-    private func agentListCenter(
-        _ state: AirSIMCallActivityAttributes.ContentState
-    ) -> some View {
-        let current = state.agents?.first(where: \.isCurrent)
-            ?? displayAgents(state).first(where: \.isCurrent)
-            ?? displayAgents(state).first
-        return Text(current?.name ?? "Android Agent")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.9))
-            .lineLimit(1)
-            .minimumScaleFactor(0.75)
     }
 
     private func agentCount(
@@ -284,30 +275,21 @@ struct AirSIMLiveActivityWidget: Widget {
         _ state: AirSIMCallActivityAttributes.ContentState
     ) -> [AirSIMCallActivityAttributes.ContentState.AgentSummary] {
         if let values = state.agents, !values.isEmpty {
-            // AppModel 已按“置顶固定 + 用户排序”排好序；每页最多 3 台。
-            return LiveActivityAgentPaging.slice(values, requestedPage: state.agentPage)
+            // New payloads already contain the visible page; retain old activity decoding.
+            return state.agentsArePage == true ? values
+                : LiveActivityAgentPaging.slice(values, requestedPage: state.agentPage, pageSize: state.agentPageSize ?? 2)
         }
-        guard let name = nonEmpty(state.agentDeviceName) else {
-            return [.init(
-                id: "current",
-                name: "Android Agent",
-                phoneNumber: nil,
-                agentKind: state.agentKind,
-                vowlanOnline: state.vowlanOnline == true,
-                bluetoothOnline: state.bluetoothOnline == true,
-                cloudOnline: state.cloudOnline == true,
-                isCurrent: true
-            )]
-        }
+        let name = nonEmpty(state.agentDeviceName)
+        guard name != nil || state.phase != .offline else { return [] }
         return [.init(
             id: "current",
-            name: name,
+            name: name ?? "Android Agent",
             phoneNumber: state.agentPhoneNumber,
             agentKind: state.agentKind,
-            vowlanOnline: state.vowlanOnline == true,
-            bluetoothOnline: state.bluetoothOnline == true,
-            cloudOnline: state.cloudOnline == true,
-            isCurrent: true
+            vowlanOnline: vowlanIsOnline(state),
+            bluetoothOnline: bluetoothIsOnline(state),
+            cloudOnline: cloudIsOnline(state),
+            isCurrent: true, simSignals: state.agentSIMSignals
         )]
     }
 
@@ -315,24 +297,16 @@ struct AirSIMLiveActivityWidget: Widget {
         _ state: AirSIMCallActivityAttributes.ContentState
     ) -> some View {
         let agents = displayAgents(state)
-        return VStack(spacing: 5) {
+        return VStack(spacing: 3) {
             HStack(spacing: 8) {
                 agentListBrandMark
                 Spacer(minLength: 4)
                 agentListCount(state)
             }
-            VStack(spacing: 0) {
-                ForEach(Array(agents.enumerated()), id: \.offset) { index, agent in
-                    if index > 0 {
-                        Rectangle()
-                            .fill(Color.white.opacity(0.07))
-                            .frame(height: 0.5)
-                            .padding(.leading, 42)
-                    }
-                    agentRow(agent, compact: false)
-                }
-            }
-            Text(agentListFooter(state))
+            AirSIMAgentGrid(agents: agents, pageSize: state.agentPageSize ?? 2, totalDeviceCount: agentCount(state))
+            Text(agentListFooter(state) + (agents.contains { agent in
+                (agent.simSignals ?? []).contains { $0.signal?.lastKnownLevel(at: Date()) != nil && $0.signal?.freshLevel(at: Date()) == nil }
+            } ? " · 灰色为最近信号" : ""))
                 .font(.system(size: 9.5, weight: .medium))
                 .foregroundStyle(.white.opacity(0.48))
                 .lineLimit(1)
@@ -341,7 +315,7 @@ struct AirSIMLiveActivityWidget: Widget {
                 .frame(maxWidth: .infinity)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -363,129 +337,8 @@ struct AirSIMLiveActivityWidget: Widget {
     private func expandedAgentList(
         _ state: AirSIMCallActivityAttributes.ContentState
     ) -> some View {
-        let agents = displayAgents(state)
-        return VStack(spacing: 1) {
-            ForEach(Array(agents.enumerated()), id: \.offset) { index, agent in
-                if index > 0 {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.07))
-                        .frame(height: 0.5)
-                        .padding(.leading, 34)
-                }
-                agentRow(agent, compact: true)
-            }
-            Text(agentListFooter(state))
-                .font(.system(size: 8.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.48))
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .allowsTightening(true)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 2)
-        }
-        .padding(.horizontal, 4)
-    }
-
-    @ViewBuilder
-    private func agentRow(
-        _ agent: AirSIMCallActivityAttributes.ContentState.AgentSummary,
-        compact: Bool
-    ) -> some View {
-        if #available(iOS 17.0, *) {
-            Button(intent: SelectAirSIMAgentIntent(agentID: agent.id)) {
-                agentRowContent(agent, compact: compact)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(agent.name)，\(agent.isCurrent ? "当前设备" : "切换到此设备")")
-        } else {
-            agentRowContent(agent, compact: compact)
-        }
-    }
-
-    private func agentRowContent(
-        _ agent: AirSIMCallActivityAttributes.ContentState.AgentSummary,
-        compact: Bool
-    ) -> some View {
-        let color = agent.isCurrent ? Color.green : transportColor(agent.transport)
-        return HStack(spacing: compact ? 6 : 8) {
-            Image(systemName: "iphone")
-                .font(.system(size: compact ? 11 : 13, weight: .medium))
-                .foregroundStyle(color)
-                .frame(width: compact ? 24 : 30, height: compact ? 24 : 30)
-
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 5) {
-                    Text(agent.name)
-                        .font(.system(size: compact ? 11 : 12.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.72)
-                        .layoutPriority(1)
-                    if agent.isCurrent {
-                        Text("当前")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(.green)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Color.green.opacity(0.16), in: Capsule())
-                            .fixedSize()
-                    }
-                }
-                Text("SIM · \(displayAgentNumber(agent.phoneNumber))")
-                    .font(.system(size: compact ? 8.5 : 9.5, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.48))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.45)
-                    .allowsTightening(true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            agentTransportPill(agent, compact: compact)
-                .fixedSize(horizontal: true, vertical: false)
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 2)
-        .background {
-            if agent.isCurrent {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.green.opacity(0.12))
-            }
-        }
-        .overlay {
-            if agent.isCurrent {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.green.opacity(0.22), lineWidth: 0.7)
-            }
-        }
-        .contentShape(Rectangle())
-    }
-
-    private func agentTransportPill(
-        _ agent: AirSIMCallActivityAttributes.ContentState.AgentSummary,
-        compact: Bool
-    ) -> some View {
-        let transport = agent.transport
-        let color = transportColor(transport)
-        let title = transport?.title ?? "离线"
-        let symbol = transport?.systemImage ?? "wifi.slash"
-        return HStack(spacing: compact ? 3 : 4) {
-            Image(systemName: symbol)
-                .font(.system(size: compact ? 8 : 9, weight: .semibold))
-            Text(title)
-                .font(.system(size: compact ? 8.5 : 10, weight: .semibold))
-                .lineLimit(1)
-        }
-        .foregroundStyle(color)
-        .padding(.horizontal, compact ? 6 : 8)
-        .padding(.vertical, compact ? 2 : 4)
-        .background(color.opacity(transferBackgroundOpacity(transport)), in: Capsule())
-        .overlay(Capsule().strokeBorder(color.opacity(0.22), lineWidth: 0.5))
-    }
-
-    private func transferBackgroundOpacity(
-        _ transport: AirSIMCallActivityAttributes.ContentState.Transport?
-    ) -> Double {
-        transport == .cloud || transport == nil ? 0.10 : 0.15
+        AirSIMAgentGrid(agents: displayAgents(state), pageSize: state.agentPageSize ?? 2, totalDeviceCount: agentCount(state))
+            .padding(.horizontal, 2)
     }
 
     private func transportColor(
@@ -499,15 +352,11 @@ struct AirSIMLiveActivityWidget: Widget {
         }
     }
 
-    private func displayAgentNumber(_ raw: String?) -> String {
-        LiveActivityNumberFormatter.display(raw)
-    }
-
     @ViewBuilder
     private func lockScreenMetric(
         _ state: AirSIMCallActivityAttributes.ContentState
     ) -> some View {
-        if state.phase == .standby {
+        if state.phase == .standby, state.signalDBM != nil {
             VStack(alignment: .trailing, spacing: 2) {
                 signalBars(dbm: state.signalDBM)
                 if let signal = state.signalDBM {
@@ -521,7 +370,7 @@ struct AirSIMLiveActivityWidget: Widget {
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.cyan)
         } else if state.phase == .offline {
-            Text("离线")
+            Text("连接待确认")
                 .font(.headline)
                 .foregroundStyle(.white.opacity(0.55))
         }
@@ -672,18 +521,20 @@ struct AirSIMLiveActivityWidget: Widget {
         switch state.phase {
         case .active, .incoming, .held:
             EmptyView()
-        case .standby:
-            Image(systemName: "cellularbars")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white)
-        case .cloudStandby:
-            Image(systemName: "checkmark.icloud.fill")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.cyan)
-        case .offline:
-            Image(systemName: "antenna.radiowaves.left.and.right.slash")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        case .standby, .cloudStandby, .offline:
+            let now = Date()
+            let signals = state.compactCurrentSIMSignals(at: now)
+            if !signals.isEmpty {
+                SIMSignalStrip(signals: signals, date: now, compact: true,
+                    usesSlotBadge: true, retainsLastKnown: true)
+                    .foregroundStyle(.white)
+                    .accessibilityLabel("当前设备的 SIM 信号")
+            } else if !state.hasCurrentSIMRoster, state.phase == .standby,
+                      let dbm = state.lastKnownSignalDBM(at: now) {
+                signalBars(dbm: dbm)
+                    .opacity(state.freshSignalDBM(at: now) == nil ? 0.55 : 1)
+                    .accessibilityLabel(state.freshSignalDBM(at: now) == nil ? "最近蜂窝信号" : "蜂窝信号")
+            }
         }
     }
 
@@ -810,15 +661,19 @@ struct AirSIMLiveActivityWidget: Widget {
         return Color(red: 0.012, green: 0.028, blue: 0.065)
     }
 
+    private func connectionMark(for state: AirSIMCallActivityAttributes.ContentState) -> LiveActivityConnectionMark {
+        let mark = LiveActivityConnectionMark.resolve(state)
+        return mark == .offline ? .unknown : mark
+    }
+
     private func statusMark(
-        for phase: AirSIMCallActivityAttributes.ContentState.Phase,
+        for state: AirSIMCallActivityAttributes.ContentState,
         size: CGFloat
     ) -> some View {
-        Image(systemName: symbolName(for: phase))
-            .font(.system(size: size * 0.42, weight: .semibold))
-            .foregroundStyle(tint(for: phase))
+        let mark = connectionMark(for: state)
+        return LiveActivityConnectionIcon(mark: mark, size: size * 0.48)
             .frame(width: size, height: size)
-            .background(tint(for: phase).opacity(0.2), in: Circle())
+            .background(mark.color.opacity(0.16), in: Circle())
     }
 
     private func callerMark(size: CGFloat) -> some View {
@@ -829,30 +684,6 @@ struct AirSIMLiveActivityWidget: Widget {
             .background(Color.white.opacity(0.18), in: Circle())
             .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 1))
             .accessibilityHidden(true)
-    }
-
-    private func symbolName(
-        for phase: AirSIMCallActivityAttributes.ContentState.Phase
-    ) -> String {
-        switch phase {
-        case .standby: return "antenna.radiowaves.left.and.right"
-        case .cloudStandby: return "icloud.fill"
-        case .incoming: return "phone.arrow.down.left.fill"
-        case .active: return "waveform"
-        case .held: return "pause.fill"
-        case .offline: return "antenna.radiowaves.left.and.right.slash"
-        }
-    }
-
-    private func compactSymbolName(
-        for state: AirSIMCallActivityAttributes.ContentState
-    ) -> String {
-        if state.transport == .vowlan || state.transport == .bluetooth,
-           state.phase != .offline,
-           state.phase != .cloudStandby {
-            return state.transport?.systemImage ?? "wifi"
-        }
-        return symbolName(for: state.phase)
     }
 
     private func activityStatusLine(

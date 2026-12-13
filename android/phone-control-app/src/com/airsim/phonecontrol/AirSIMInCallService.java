@@ -24,6 +24,21 @@ public final class AirSIMInCallService extends InCallService {
     private final CallEventDeduplicator deduplicator = new CallEventDeduplicator();
 	private LocalCallAudioController localAudio;
 
+    private final RemoteOutputTail outputTail = new RemoteOutputTail();
+    private long scheduledTailDeadline;
+    private int lastAudioRoute = -1;
+
+    @Override public void onCallAudioStateChanged(android.telecom.CallAudioState state) {
+        super.onCallAudioStateChanged(state);
+        if (instance != this || localAudio == null) return;
+        if (state != null && state.getRoute() == lastAudioRoute) return;
+        if (state != null) lastAudioRoute = state.getRoute();
+        updateLocalAudioPolicy();
+        // Reassert only the selected capture-safe policy, through the same
+        // Root/Shizuku coordinator. This never adds a global microphone mute.
+        localAudio.reassertIfSilencing();
+    }
+
     @Override
     public void onCallAdded(Call call) {
         super.onCallAdded(call);
@@ -49,6 +64,7 @@ public final class AirSIMInCallService extends InCallService {
     public void onCallRemoved(Call call) {
         String callId = CallRepository.id(call);
         CallRepository.revokeEarlyMedia(callId);
+        CallDiagnostics.changed(this, callId, direction(call), "ended");
         Call.Details details = call.getDetails();
         DisconnectCause disconnect = details == null ? null : details.getDisconnectCause();
         BridgeLog.info("telecom_call_removed call_id=" + DebugRedactor.safeIdentifier(callId)
@@ -71,6 +87,7 @@ public final class AirSIMInCallService extends InCallService {
     private void emit(Call call, int state) {
         CallRepository.earlyMediaCallStateChanged(CallRepository.id(call), state);
         String wireState = TelecomStateMapper.toWireState(state);
+        CallDiagnostics.changed(this, CallRepository.id(call), direction(call), wireState);
 		callStates.put(call, wireState);
 		updateLocalAudioPolicy();
         String callId = CallRepository.id(call);
@@ -97,14 +114,18 @@ public final class AirSIMInCallService extends InCallService {
 		if (localAudio == null || instance != this) return;
         java.util.List<String> liveCalls = new java.util.ArrayList<>();
         boolean relayingAudio = false;
+        String policy = AppConfig.callAudioVolumePolicy(this);
+        boolean isolateLocal = "isolate_local".equals(policy);
+        boolean outputOnly = "output_only".equals(policy);
+        boolean allowDialing = !isolateLocal && (outputOnly
+                || !"samsung".equalsIgnoreCase(android.os.Build.MANUFACTURER));
         for (Map.Entry<Call, String> item : callStates.entrySet()) {
             if (!"ended".equals(item.getValue())) liveCalls.add(CallRepository.id(item.getKey()));
             // A prepared incoming PCM connection is not an answered call. Also do not
             // treat STATE_DISCONNECTING (mapped to dialing by the legacy wire protocol)
             // as permission to re-mute while hangup/media cleanup is still asynchronous.
             if (item.getKey().getState() != Call.STATE_DISCONNECTING
-                    && ((!"samsung".equalsIgnoreCase(android.os.Build.MANUFACTURER)
-                        && "dialing".equals(item.getValue())) || "active".equals(item.getValue())
+                    && ((allowDialing && "dialing".equals(item.getValue())) || "active".equals(item.getValue())
                     || "held".equals(item.getValue()))) relayingAudio = true;
         }
         java.util.Collections.sort(liveCalls);
@@ -112,20 +133,37 @@ public final class AirSIMInCallService extends InCallService {
         boolean ownsRemoteCall = RemoteAudioSessionRegistry.ownsCall(liveCalls);
         // Notification presentation mode never proves remote audio ownership. Only
         // the unique, authenticated call with a ready PCM owner may silence output.
-        // This also restores local audio immediately on media loss, even if Telecom
-        // has not removed the carrier call yet. Microphone and PCM gain are untouched.
+        // Media loss while the carrier call is active restores local audio. A
+        // confirmed teardown may retain the existing policy for at most two seconds.
+        // Physical isolation includes the microphone after answer; PCM gain is untouched.
         // Audio ownership is independent of the presentation mode: when the
         // authenticated iPhone owns the media, Android must mute its local output
         // in both remote_silent and local_and_push. The mode controls presentation
         // and is persisted/forwarded separately.
         boolean shouldSilence = relayingAudio && ownsRemoteCall;
+        String policyTransport = RemoteAudioSessionRegistry.streamPolicy();
+        Call sole = callStates.size() == 1 ? callStates.keySet().iterator().next() : null;
+        boolean terminal = sole != null && (sole.getState() == Call.STATE_DISCONNECTING
+                || sole.getState() == Call.STATE_DISCONNECTED);
+        boolean retaining = !isolateLocal && !outputOnly && outputTail.update(sole == null ? "" : CallRepository.id(sole),
+                terminal, shouldSilence, policyTransport, System.nanoTime() / 1_000_000L);
+        if (retaining) {
+            shouldSilence = true;
+            policyTransport = outputTail.transport();
+            if (scheduledTailDeadline != outputTail.deadline()) {
+                scheduledTailDeadline = outputTail.deadline();
+                MAIN.postDelayed(this::updateLocalAudioPolicy, RemoteOutputTail.MAX_MILLIS);
+            }
+        } else if (!terminal) { scheduledTailDeadline = 0; }
         BridgeLog.info("local_audio_policy mode=" + AppConfig.mode(this)
                 + " silence=" + shouldSilence);
-        localAudio.update(shouldSilence, RemoteAudioSessionRegistry.streamPolicy());
+        localAudio.update(shouldSilence, policyTransport);
         // Multiple native calls cannot safely share a global mute-repair decision.
         localAudio.updateWatchdog(shouldSilence,
                 liveCalls.toString() + transports, transports);
 	}
+
+    @Override public void onBringToForeground(boolean showDialpad){super.onBringToForeground(showDialpad);String id=CallRepository.firstId();if(!id.isEmpty())showFullScreenIncoming(id);}
 
     private void showFullScreenIncoming(String callId) {
         try {
@@ -139,6 +177,23 @@ public final class AirSIMInCallService extends InCallService {
         } catch (RuntimeException error) {
             BridgeLog.error("incoming_full_screen_failed", error);
         }
+    }
+
+    static android.telecom.CallAudioState localAudioState() {
+        AirSIMInCallService active = instance;
+        return active == null ? null : active.getCallAudioState();
+    }
+    static void localMicrophoneMuted(boolean muted) {
+        AirSIMInCallService active = instance;
+        if (active == null) throw new IllegalStateException("通话音频服务尚未连接");
+        active.setMuted(muted);
+    }
+    static void localAudioRoute(int route) {
+        AirSIMInCallService active = instance;
+        android.telecom.CallAudioState state = localAudioState();
+        if (active == null || state == null || (state.getSupportedRouteMask() & route) == 0)
+            throw new IllegalStateException("该音频设备当前不可用");
+        active.setAudioRoute(route);
     }
 
     public static void refreshAudioPolicy() {
@@ -181,10 +236,11 @@ public final class AirSIMInCallService extends InCallService {
     private static String number(Call call) {
         Call.Details details = call.getDetails();
         Uri handle = details == null ? null : details.getHandle();
-        return handle == null || handle.getSchemeSpecificPart() == null ? "" : handle.getSchemeSpecificPart();
+        return handle == null ? "" : CallerNumber.display(handle.toString());
     }
 
     @Override public void onDestroy() {
+        outputTail.clear();
 		BridgeLog.info("incall_service_destroyed");
 		if (localAudio != null) {
             localAudio.updateWatchdog(false, "", "");

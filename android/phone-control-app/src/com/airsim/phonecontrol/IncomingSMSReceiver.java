@@ -33,6 +33,7 @@ public final class IncomingSMSReceiver extends BroadcastReceiver {
 
     @Override public void onReceive(Context context, Intent intent) {
         if (!Telephony.Sms.Intents.SMS_RECEIVED_ACTION.equals(intent.getAction())) return;
+        long receivedAt = System.currentTimeMillis();
         PendingResult pending = goAsync();
         Context application = context.getApplicationContext();
         WORKER.execute(() -> {
@@ -48,12 +49,14 @@ public final class IncomingSMSReceiver extends BroadcastReceiver {
                 }
                 if (content.length() == 0) return;
                 long eventTimestamp = timestamp > 0 ? timestamp : System.currentTimeMillis();
-                String id = SMSDeliveryIdentity.id(sender, content.toString(), eventTimestamp);
+                String id = SMSDeliveryIdentity.id(StandaloneAgentStore.currentE2EKey(application),
+                        sender, content.toString(), eventTimestamp);
                 JSONObject event = new JSONObject(WireJson.smsEvent(UUID.randomUUID().toString(),
                         id, sender == null ? "" : sender, content.toString(),
                         Instant.ofEpochMilli(eventTimestamp).toString(),
                         simSlot(application, intent)));
                 if (RuntimeMode.isStandalone(application)) {
+                    event.put("sms_source", "native").put("sms_received_at", receivedAt);
                     StandaloneAgentGateway.get(application).sendSMSEvent(event.toString());
                 } else {
                     new StandaloneSMSStore(application).add(event, true);

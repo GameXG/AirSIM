@@ -60,8 +60,30 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     }
 }
 
+enum AppTheme: String, CaseIterable, Identifiable {
+    case forest, sky
+    var id: String { rawValue }
+    var title: String { self == .forest ? "墨绿" : "天蓝" }
+    var accent: Color { self == .forest ? Color(red: 0.12, green: 0.47, blue: 0.38) : Color(red: 0.12, green: 0.56, blue: 0.88) }
+}
+
+/// Snapshot this preference when a call begins; never reconfigure live audio
+/// because a settings view or another scene changes defaults mid-call.
+enum CarrierRingbackPreference {
+    static let key = "airsim.carrier-ringback-enabled"
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? true
+    }
+    static func allowsReceiveOnly(enabled: Bool, outgoing: Bool, state: CallLifecycleState) -> Bool {
+        enabled && outgoing && state == .connecting
+    }
+}
+
 @MainActor
 final class AppSettings: ObservableObject {
+    @Published var theme: AppTheme {
+        didSet { UserDefaults.standard.set(theme.rawValue, forKey: "airsim.ui-theme") }
+    }
     @Published var appearance: AppAppearance {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: L10n.appearanceKey) }
     }
@@ -71,6 +93,7 @@ final class AppSettings: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
+        theme = AppTheme(rawValue: defaults.string(forKey: "airsim.ui-theme") ?? "sky") ?? .sky
         appearance = AppAppearance(rawValue: defaults.string(forKey: L10n.appearanceKey) ?? "") ?? .system
         language = AppLanguage(rawValue: defaults.string(forKey: L10n.languageKey) ?? "") ?? .system
     }
@@ -93,10 +116,12 @@ enum L10n {
     }
 
     private static let english: [String: String] = [
+        "全部": "All", "未接来电": "Missed", "搜索号码": "Search numbers",
+        "%d 次通话": "%d calls", "信息 · 短信": "Text Message",
         "拨号": "Dial", "最近": "Recents", "最近通话": "Recents", "短信": "Messages", "联系人": "Contacts", "通讯录": "Contacts", "设置": "Settings",
         "输入号码": "Enter number", "接听": "Accept", "拒接": "Decline", "挂断": "End", "静音": "Mute",
         "取消静音": "Unmute", "扬声器": "Speaker", "录音": "Record", "停止录音": "Stop Recording", "通话中": "On Call",
-        "等待接听": "Waiting", "暂无通话记录": "No Recents", "新信息": "New Message", "收件人": "To",
+        "等待接听": "Waiting", "正在重连": "Reconnecting", "暂无通话记录": "No Recents", "新信息": "New Message", "收件人": "To",
         "短信内容": "Message", "发送": "Send", "已发送": "Sent", "取消": "Cancel", "刷新": "Refresh", "暂无短信": "No Messages",
         "读取后自动清理模块短信": "Auto-clean module SMS after reading", "清空全部短信": "Clear all SMS",
         "搜索姓名或号码": "Search name or number", "授权访问通讯录": "Allow Contacts Access", "通讯录为空": "No contacts",

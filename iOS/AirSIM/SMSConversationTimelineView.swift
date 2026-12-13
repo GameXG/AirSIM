@@ -1,13 +1,22 @@
 import SwiftUI
 import UIKit
 
+@MainActor
+final class SMSScrollEdgeSource: ObservableObject {
+    @Published var scrollView: UIScrollView?
+}
+
 struct SMSConversationTimelineView: UIViewControllerRepresentable {
     let messages: [SMSMessage]
     let selection: SMSMessageSelection
     let locale: Locale
+    var topOverlayHeight: CGFloat = 0
+    var bottomOverlayHeight: CGFloat = 0
+    var scrollEdges: SMSScrollEdgeSource? = nil
     let onBeginSelection: (String) -> Void
     let onToggleSelection: (String) -> Void
     let onBeginTextSelection: () -> Void
+    var onDidAppear: () -> Void = {}
 
     func makeUIViewController(context: Context) -> SMSConversationTimelineController {
         SMSConversationTimelineController(presentation: self)
@@ -40,6 +49,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
     private enum MenuAction { case text(String), more(String) }
     private var pendingMenuAction: MenuAction?
     private var outsideTap: UITapGestureRecognizer?
+    private var hasAppeared = false
     private var initializedPosition = false
     private var previousCollectionSize: CGSize = .zero
     private var applyingGeometryChange = false
@@ -67,6 +77,15 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
         layout.minimumInteritemSpacing = 0
         collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collection.backgroundColor = .systemBackground
+        collection.accessibilityIdentifier = "sms.timeline"
+        if #available(iOS 26.0, *) {
+            collection.topEdgeEffect.style = .soft
+            collection.bottomEdgeEffect.style = .soft
+        }
+        collection.contentInset.bottom = presentation.bottomOverlayHeight
+        collection.verticalScrollIndicatorInsets.bottom = presentation.bottomOverlayHeight
+        collection.contentInset.top = presentation.topOverlayHeight
+        collection.verticalScrollIndicatorInsets.top = presentation.topOverlayHeight
         collection.alwaysBounceVertical = true
         collection.keyboardDismissMode = .interactive
         collection.allowsSelection = false
@@ -78,8 +97,8 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
         NSLayoutConstraint.activate([
             collection.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             collection.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            collection.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            collection.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
+            collection.topAnchor.constraint(equalTo: view.topAnchor),
+            collection.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         let tap = UITapGestureRecognizer(target: self, action: #selector(tappedElsewhere(_:)))
         tap.cancelsTouchesInView = false
@@ -106,15 +125,27 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
             })
         }
         rebuildItems()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.presentation.scrollEdges?.scrollView = self.collection
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        hasAppeared = true
         if let outsideTap { view.window?.addGestureRecognizer(outsideTap) }
+        // Acknowledging messages publishes list and tab badge updates. Wait for
+        // the navigation transition to finish before changing those views.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.hasAppeared else { return }
+            self.presentation.onDidAppear()
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        hasAppeared = false
         endTextSelection()
         if let outsideTap { outsideTap.view?.removeGestureRecognizer(outsideTap) }
     }
@@ -125,6 +156,14 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
         let old = presentation
         presentation = value
         guard isViewLoaded else { return }
+        if old.topOverlayHeight != value.topOverlayHeight || old.bottomOverlayHeight != value.bottomOverlayHeight {
+            let anchor = captureAnchor()
+            collection.contentInset.bottom = value.bottomOverlayHeight
+            collection.verticalScrollIndicatorInsets.bottom = value.bottomOverlayHeight
+            collection.contentInset.top = value.topOverlayHeight
+            collection.verticalScrollIndicatorInsets.top = value.topOverlayHeight
+            restore(anchor)
+        }
         let contentChanged = old.messages != value.messages
         let localeChanged = old.locale != value.locale
         let selectionChanged = old.selection != value.selection
@@ -401,7 +440,37 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
     }
 }
 
-private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInteractionDelegate {
+/// Context-bound codes used only for bubble highlighting; no backend field is required.
+enum SMSCodeHighlight {
+    static func renderedBody(in text: String, outgoing: Bool) -> (text: NSAttributedString, code: String)? {
+        guard let match = match(in: text) else { return nil }
+        let attributed = NSMutableAttributedString(string: text, attributes: [
+            .font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: outgoing ? UIColor.white : UIColor.label])
+        attributed.addAttributes([.font: UIFont.preferredFont(forTextStyle: .headline),
+            .backgroundColor: UIColor.systemYellow.withAlphaComponent(0.22),
+            .link: URL(string: "airsim-code://copy/" + match.code)!], range: match.range)
+        return (attributed, match.code)
+    }
+    static func match(in text: String) -> (code: String, range: NSRange)? {
+        let keyword = #"(?:验证码|校验码|动态码|确认码|verification\s+code|security\s+code|one[- ]time(?:\s+(?:code|password))?|(?<![A-Za-z])otp(?![A-Za-z])|(?<![A-Za-z])code(?![A-Za-z]))"#
+        let patterns = [keyword + #"([^0-9\r\n]{0,24})(?<![0-9])([0-9]{4,8})(?![0-9])"#,
+                        #"(?<![0-9])([0-9]{4,8})(?![0-9])([^0-9\r\n]{0,16})"# + keyword]
+        let full = NSRange(text.startIndex..., in: text)
+        for (index, pattern) in patterns.enumerated() {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            for match in regex.matches(in: text, range: full) {
+                let codeRange = match.range(at: index == 0 ? 2 : 1)
+                let gapRange = match.range(at: index == 0 ? 1 : 2)
+                guard let code = Range(codeRange, in: text), let gap = Range(gapRange, in: text),
+                      text[gap].range(of: #"订单|物流|运单|order|tracking"#, options: [.regularExpression, .caseInsensitive]) == nil else { continue }
+                return (String(text[code]), codeRange)
+            }
+        }
+        return nil
+    }
+}
+
+private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInteractionDelegate, UITextViewDelegate, UIContextMenuInteractionDelegate {
     private(set) var messageID: String?
     let bubble = SMSBubbleView()
     private let body = SMSReadOnlyTextView()
@@ -409,6 +478,7 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
     private let detailLabel = UILabel()
     private let check = UIImageView()
     private var item: SMSTimelineItem?
+    private var highlightedCode: String?
     private var selecting = false
     private var measuredWidth: CGFloat = 0
     private var measuredSelecting = false
@@ -437,6 +507,7 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         detailLabel.adjustsFontForContentSizeCategory = true
         detailLabel.textColor = .secondaryLabel
         body.backgroundColor = .clear
+        body.delegate = self
         body.isEditable = false
         body.isSelectable = true
         body.isScrollEnabled = false
@@ -445,6 +516,7 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         body.dataDetectorTypes = [.link, .phoneNumber]
         body.adjustsFontForContentSizeCategory = true
         body.addInteraction(editMenu)
+        bubble.addInteraction(UIContextMenuInteraction(delegate: self))
         check.contentMode = .scaleAspectFit
         isAccessibilityElement = false
         contentView.addGestureRecognizer(selectionTap)
@@ -458,6 +530,8 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         endTextSelection()
         messageID = nil
         item = nil
+        highlightedCode = nil
+        pendingContextAction = nil
         onCopy = nil
         onSelectText = nil
         onMore = nil
@@ -469,6 +543,7 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         self.item = item
         measuredWidth = 0
         messageID = item.id
+        body.attributedText = nil
         body.font = UIFont.preferredFont(forTextStyle: .body)
         body.text = item.message.content
         body.textAlignment = .natural
@@ -476,6 +551,11 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         let outgoing = item.message.isOutgoing
         body.accessibilityHint = outgoing ? L10n.t("已发送") : nil
         body.textColor = outgoing ? .white : .label
+        highlightedCode = nil
+        if let highlighted = SMSCodeHighlight.renderedBody(in: item.message.content, outgoing: outgoing) {
+            body.attributedText = highlighted.text
+            highlightedCode = highlighted.code
+        }
         body.linkTextAttributes = [.foregroundColor: outgoing ? UIColor.white : UIColor.link,
                                    .underlineStyle: NSUnderlineStyle.single.rawValue]
         bubble.outgoing = outgoing
@@ -483,7 +563,7 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         dateLabel.text = date
         dateLabel.isHidden = !item.showsTimestamp
         var details: [String] = []
-        details.append(item.message.simDeliveryLabel)
+        details.append(SMSConversationPresentation.deliveryLabel(item.message, english: L10n.effectiveLanguage == .en))
         if outgoing && item.showsTail { details.append(L10n.t("已发送")) }
         detailLabel.text = details.joined(separator: " · ")
         detailLabel.isHidden = details.isEmpty
@@ -516,6 +596,44 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         setNeedsLayout()
     }
 
+    func textView(_ textView: UITextView, shouldInteractWith URL: URL,
+                  in characterRange: NSRange, interaction: UITextItemInteraction) -> Bool {
+        guard URL.scheme == "airsim-code", let code = highlightedCode,
+              URL.lastPathComponent == code else { return true }
+        UIPasteboard.general.string = code
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        return false
+    }
+
+    private var pendingContextAction: (() -> Void)?
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard !selecting, !body.textSelectionEnabled, bubble.bubblePath().contains(location) else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            guard let self else { return nil }
+            var actions: [UIMenuElement] = []
+            if let code = self.highlightedCode {
+                actions.append(UIAction(title: L10n.t("复制验证码"), image: UIImage(systemName: "number")) { _ in
+                    UIPasteboard.general.string = code
+                })
+            }
+            actions += [
+                UIAction(title: L10n.t("复制"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in self?.onCopy?() },
+                UIAction(title: L10n.t("选择文本"), image: UIImage(systemName: "text.cursor")) { [weak self] _ in self?.pendingContextAction = self?.onSelectText },
+                UIAction(title: L10n.t("更多…"), image: UIImage(systemName: "ellipsis.circle")) { [weak self] _ in self?.pendingContextAction = self?.onMore }
+            ]
+            return UIMenu(children: actions)
+        }
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
+                                animator: (any UIContextMenuInteractionAnimating)?) {
+        let action = pendingContextAction
+        pendingContextAction = nil
+        if let animator { animator.addCompletion { action?() } } else { action?() }
+    }
+
     @objc private func toggleFromTap(_ recognizer: UITapGestureRecognizer) {
         guard selecting, recognizer.location(in: contentView).y >= bubble.frame.minY else { return }
         onToggle?()
@@ -528,7 +646,7 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
     }
 
     private static func bubbleWidth(for text: String, width: CGFloat, selecting: Bool) -> CGFloat {
-        let maximum = max(40, min(width * 0.80, width - (selecting ? 72 : 40)))
+        let maximum = max(40, min(width * 0.70, 420, width - (selecting ? 72 : 40)))
         let font = UIFont.preferredFont(forTextStyle: .body)
         let rect = (text as NSString).boundingRect(with: CGSize(width: maximum - 28, height: .greatestFiniteMagnitude),
                                                   options: [.usesLineFragmentOrigin, .usesFontLeading],

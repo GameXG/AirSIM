@@ -105,6 +105,8 @@ public final class CallRepository {
         if (id != null) CALLS.remove(id);
     }
 
+    static Call localCall(String callID) { return CALLS.get(callID); }
+
     public static String firstId() {
         return idForAction("end");
     }
@@ -131,14 +133,20 @@ public final class CallRepository {
         Call owned = CALLS.get(callID);
         if (owned == null) return;
         new Handler(Looper.getMainLooper()).post(() -> {
-            if (CALLS.get(callID) != owned || owned.getState() == Call.STATE_DISCONNECTED
-                    || owned.getState() == Call.STATE_DISCONNECTING) return;
-            try { owned.disconnect(); } catch (RuntimeException ignored) {}
+            if (CALLS.get(callID) == owned) disconnectOnMainThread(callID);
         });
     }
 
+    /** Caller must already be on the main thread; no queued gap after a guard's final check. */
+    static void disconnectOnMainThread(String callID) {
+        Call owned = CALLS.get(callID);
+        if (owned == null || owned.getState() == Call.STATE_DISCONNECTED
+                || owned.getState() == Call.STATE_DISCONNECTING) return;
+        try { owned.disconnect(); } catch (RuntimeException ignored) {}
+    }
+
     /** Only the one still-unconnected outgoing carrier call may expose early downlink. */
-    static boolean earlyMediaEligible(String callId) {
+    public static boolean earlyMediaEligible(String callId) {
         Call call = CALLS.get(callId);
         if (call == null || CALLS.size() != 1) return false;
         int state = call.getState();
@@ -146,6 +154,16 @@ public final class CallRepository {
         Call.Details details = call.getDetails();
         return details != null && details.getCallDirection() == Call.Details.DIRECTION_OUTGOING
             && details.getConnectTimeMillis() == 0;
+    }
+
+    /** The bridge captures global carrier audio: never stream a replacement or another active call. */
+    static boolean permitsPCM(String callID) {
+        Call expected = CALLS.get(callID);
+        if (expected == null || expected.getState() != Call.STATE_ACTIVE) return false;
+        for (Call call : CALLS.values()) {
+            if (call != expected && call.getState() == Call.STATE_ACTIVE) return false;
+        }
+        return CALLS.get(callID) == expected && expected.getState() == Call.STATE_ACTIVE;
     }
 
     public static int state(String callId) {
@@ -167,8 +185,7 @@ public final class CallRepository {
     public static String number(String callId) {
         Call call = CALLS.get(callId);
         if (call == null || call.getDetails() == null || call.getDetails().getHandle() == null) return "";
-        String value = call.getDetails().getHandle().getSchemeSpecificPart();
-        return value == null ? "" : value;
+        return CallerNumber.display(call.getDetails().getHandle().toString());
     }
 
     public static String idForAction(String action) {
@@ -205,6 +222,18 @@ public final class CallRepository {
                 catch (RuntimeException ignored) {}
             }
         });
+    }
+
+    /** A Watch may claim only a still-ringing exact native instance, not take over an active call. */
+    static ActionResult answerForWatch(String callID) {
+        Call expected = CALLS.get(callID);
+        if (expected == null) return ActionResult.failure("stale watch call");
+        String error = TelecomInvocation.run(task -> new Handler(Looper.getMainLooper()).post(task), () -> {
+            if (CALLS.get(callID) != expected || expected.getState() != Call.STATE_RINGING)
+                throw new IllegalStateException("call answered elsewhere");
+            expected.answer(VideoProfile.STATE_AUDIO_ONLY);
+        }, 2_000L);
+        return error.isEmpty() ? ActionResult.success() : ActionResult.failure(error);
     }
 
     public static ActionResult execute(Context context, AgentCommand command) {

@@ -62,6 +62,7 @@ struct AirSIMDeviceWidgetView: View {
                 if snapshot.controls != nil { switchControls(vertical: true, compact: true) }
                 else { Text(d.name).font(.caption2.bold()).lineLimit(1) }
                 Text(d.status(at: date)).font(.caption2).lineLimit(1).minimumScaleFactor(0.6)
+                simSignals(d)
                 if snapshot.controls == nil, let observed = d.observedAt {
                     Text(observed, style: .time).font(.caption2).foregroundStyle(secondaryText)
                         .accessibilityLabel("最近更新时间 \(observed.formatted(date: .abbreviated, time: .shortened))")
@@ -69,7 +70,8 @@ struct AirSIMDeviceWidgetView: View {
             }
         } else if family == .systemMedium {
             HStack(spacing: 12) {
-                accessibleIdentity(d).frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 4) { accessibleIdentity(d); simSignals(d) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if snapshot.controls != nil { switchControls(vertical: true, compact: true).frame(maxWidth: .infinity) }
                 else { VStack(spacing: 8) {
                     action("通话", symbol: nil, to: .recents, agent: d.id)
@@ -100,9 +102,24 @@ struct AirSIMDeviceWidgetView: View {
                family != .systemExtraLarge || d.id == controls.currentAgentID {
                 switchControls(vertical: false, compact: true)
             }
+            simSignals(d)
             Divider()
             recentDetails(d)
             Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder private func simSignals(_ d: AirSIMWidgetSnapshot.Device) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let signals = d.simSignals, !signals.isEmpty {
+                SIMSignalStrip(signals: signals, date: date, available: d.recentlyReachable, retainsLastKnown: true)
+                    .foregroundStyle(accent)
+            }
+            if !(d.simSignals ?? []).contains(where: { $0.phoneNumber?.isEmpty == false }),
+               let number = d.phoneNumber, !number.isEmpty {
+                Text(number).font(.caption2.monospacedDigit()).lineLimit(1)
+                    .minimumScaleFactor(0.7).privacySensitive()
+            }
         }
     }
 
@@ -111,14 +128,16 @@ struct AirSIMDeviceWidgetView: View {
             if snapshot.controls != nil {
                 switchControls(vertical: true)
                 Text(d.status(at: date)).font(.caption).lineLimit(1)
-                updated(d).font(.caption2)
+                simSignals(d)
+                HStack { battery(d, compact: true); Spacer(minLength: 2); updated(d).font(.caption2).lineLimit(1) }
             } else {
-            HStack { brand(size: 34); Spacer(); statusDot(d) }
+            HStack { brand(size: 34); Spacer(); battery(d, compact: true) }
             Spacer(minLength: 2)
             Text(d.name).font(.headline).lineLimit(1)
             Label(d.transport.isEmpty ? "连接待确认" : d.transport, systemImage: transportSymbol(d))
                 .font(.caption).foregroundStyle(secondaryText).lineLimit(1)
             Text(d.status(at: date)).font(.caption).lineLimit(1)
+            simSignals(d)
             if !textSize.isAccessibilitySize { Divider() }
             updated(d).font(.caption2)
             }
@@ -130,15 +149,20 @@ struct AirSIMDeviceWidgetView: View {
             VStack(alignment: .leading, spacing: 7) {
                 if snapshot.controls != nil {
                     switchControls(vertical: true)
-                    Text(d.status(at: date)).font(.caption2).foregroundStyle(secondaryText).lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(d.status(at: date)).font(.caption2).foregroundStyle(secondaryText).lineLimit(1)
+                        Spacer(minLength: 0)
+                        battery(d, compact: true).fixedSize()
+                    }
                 } else {
                 HStack(spacing: 9) {
                     if !textSize.isAccessibilitySize { brand(size: 38) }
                     Text(d.name).font(.headline).lineLimit(1)
                 }
                 status(d)
-                updated(d).font(.caption2)
+                HStack { battery(d, compact: true); Spacer(minLength: 2); updated(d).font(.caption2).lineLimit(1) }
                 }
+                simSignals(d)
             }.frame(maxWidth: .infinity, alignment: .leading)
             Divider()
             VStack(alignment: .leading, spacing: 8) {
@@ -184,6 +208,7 @@ struct AirSIMDeviceWidgetView: View {
             Divider()
             if snapshot.controls != nil { switchControls(vertical: false) }
             HStack { battery(d); Spacer(); updated(d).font(.caption2) }
+            simSignals(d)
             Divider()
             recentDetails(d)
             Spacer(minLength: 0)
@@ -295,6 +320,7 @@ struct AirSIMDeviceWidgetView: View {
                             }
                         }
                         HStack { battery(d); Spacer(); updated(d).font(.caption2) }
+                        simSignals(d)
                         actions(d, compact: true)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -422,14 +448,14 @@ struct AirSIMDeviceWidgetView: View {
             } else { Text("等待首次同步") }
         }.foregroundStyle(secondaryText).lineLimit(1)
     }
-    private func battery(_ d: AirSIMWidgetSnapshot.Device) -> some View {
+    private func battery(_ d: AirSIMWidgetSnapshot.Device, compact: Bool = false) -> some View {
         let reading = d.battery.flatMap { $0.isFresh(at: date) ? $0 : nil }
         return HStack(spacing: 5) {
             Image(systemName: reading?.symbol ?? "battery.0percent")
                 .foregroundStyle(reading.map { $0.charging ? Color.green : $0.percent <= 20 ? Color.red : primaryText } ?? secondaryText)
             Text(reading.map { "\($0.percent)%" } ?? "—")
         }
-            .font(.subheadline.weight(.semibold))
+            .font((compact ? Font.caption2 : Font.subheadline).weight(.semibold))
             .accessibilityLabel(reading.map { "安卓电量 \($0.percent)%，\($0.charging ? "正在充电" : "未充电")，采样于 \($0.observedAt.formatted(date: .omitted, time: .shortened))" } ?? "安卓电量待刷新")
     }
     private func transportSymbol(_ d: AirSIMWidgetSnapshot.Device) -> String {
@@ -489,6 +515,175 @@ struct AirSIMDeviceWidgetView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A small, shared signal indicator; it is not the iPhone's own cellular signal.
+/// Unknown values use a dash, distinct from a valid zero-bar measurement.
+struct SIMSignalStrip: View {
+    let signals: [SIMSignalSummary]
+    let date: Date
+    var available = true
+    var compact = false
+    var usesSlotBadge = false
+    var inline = false
+    var retainsLastKnown = false
+    var showsCarrier = false
+    var equalColumns = false
+
+    private func level(for sim: SIMSignalSummary) -> Int? {
+        guard available else { return nil }
+        return retainsLastKnown ? sim.signal?.lastKnownLevel(at: date) : sim.signal?.freshLevel(at: date)
+    }
+
+    private func isHistorical(_ sim: SIMSignalSummary) -> Bool {
+        level(for: sim) != nil && sim.signal?.freshLevel(at: date) == nil
+    }
+
+    private var visibleSignals: [SIMSignalSummary] {
+        guard usesSlotBadge else { return signals }
+        return signals.filter { sim in
+            (level(for: sim) != nil)
+                || (!compact && sim.phoneNumber?.isEmpty == false)
+                || (!compact && showsCarrier && sim.carrierName?.isEmpty == false)
+        }
+    }
+
+    var body: some View {
+        let rows = visibleSignals
+        if compact, usesSlotBadge {
+            HStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(rows.prefix(2)) { sim in
+                        SIMSignalItem(sim: sim,
+                                      level: level(for: sim), historical: isHistorical(sim),
+                                      compact: true, usesSlotBadge: true)
+                    }
+                }
+                if rows.count > 2 { Text("+\(rows.count - 2)").font(.system(size: 8)) }
+            }
+        } else if compact {
+            HStack(spacing: 4) {
+                ForEach(rows.prefix(2)) { sim in
+                    SIMSignalItem(sim: sim,
+                                  level: level(for: sim), historical: isHistorical(sim),
+                                  compact: true, usesSlotBadge: usesSlotBadge)
+                }
+                if rows.count > 2 { Text("+\(rows.count - 2)").font(.system(size: 8)) }
+            }
+        } else if inline, !rows.isEmpty {
+            HStack(spacing: 6) {
+                ForEach(rows) { sim in
+                    SIMSignalItem(sim: sim,
+                                  level: level(for: sim), historical: isHistorical(sim),
+                                  compact: false, showsNumber: true, usesSlotBadge: usesSlotBadge,
+                                  showsCarrier: showsCarrier)
+                        .frame(maxWidth: equalColumns ? .infinity : nil, alignment: .leading)
+                }
+            }
+        } else if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(rows) { sim in
+                    SIMSignalItem(sim: sim,
+                                  level: level(for: sim), historical: isHistorical(sim),
+                                  compact: false, showsNumber: true, usesSlotBadge: usesSlotBadge,
+                                  showsCarrier: showsCarrier)
+                }
+            }
+        }
+    }
+}
+
+
+private struct SIMSignalItem: View {
+    let sim: SIMSignalSummary
+    let level: Int?
+    var historical = false
+    let compact: Bool
+    var showsNumber = false
+    var usesSlotBadge = false
+    var showsCarrier = false
+
+    // The summary ID is a row identity, not a physical SIM slot. Use its display label.
+    private var slotBadge: String? {
+        sim.slotBadge
+    }
+
+    // Keep the second physical SIM as dots even when SIM 1 has no fresh reading.
+    private var usesSignalDots: Bool { compact && usesSlotBadge && slotBadge == "2" }
+    private var visibleSlotBadge: String? { compact ? nil : slotBadge }
+
+    private var spokenLabel: String {
+        let strength = level.map { "\(historical ? "最近信号" : "信号") \($0)/4 格" } ?? (usesSlotBadge ? nil : "信号未知或待刷新")
+        let number = showsNumber ? sim.phoneNumber ?? (usesSlotBadge ? nil : "号码未提供") : nil
+        return [sim.title, showsCarrier ? sim.carrierName : nil, number, strength].compactMap { $0 }.joined(separator: "，")
+    }
+    var body: some View {
+        HStack(spacing: 3) {
+            if usesSlotBadge, level != nil {
+                ZStack(alignment: .bottomLeading) {
+                    signalGlyph
+                        .frame(width: 15, height: usesSignalDots ? 3 : 11)
+                        .padding(.leading, visibleSlotBadge == nil ? 0 : 9)
+                        .padding(.bottom, visibleSlotBadge == nil ? 0 : 5)
+                    if let slotBadge = visibleSlotBadge {
+                        Text(slotBadge)
+                            .font(.system(size: 8, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .fixedSize()
+                    }
+                }
+                .fixedSize()
+                .opacity(historical ? 0.55 : 1)
+                .accessibilityHidden(true)
+            } else {
+                Text(sim.title).font(.system(size: compact ? 8 : 10, weight: .medium)).lineLimit(1)
+            }
+            if showsNumber, let number = sim.phoneNumber ?? (usesSlotBadge ? nil : "号码未提供") {
+                Text(number)
+                    .font(.system(size: 10)).monospacedDigit()
+                    .lineLimit(1).truncationMode(.middle).privacySensitive()
+                    .minimumScaleFactor(0.85)
+            }
+            if showsCarrier, let carrier = sim.carrierLabel {
+                Text(carrier)
+                    .font(.system(size: 8, weight: .medium))
+                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 3)
+                    .padding(.vertical, 1)
+                    .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 3))
+                    .layoutPriority(-1)
+            }
+            if !usesSlotBadge {
+                signalGlyph.opacity(historical ? 0.55 : 1)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spokenLabel)
+    }
+
+    @ViewBuilder
+    private var signalGlyph: some View {
+        if let level, usesSignalDots {
+            HStack(spacing: 1) {
+                ForEach(0..<4, id: \.self) { dot in
+                    Circle().opacity(dot < level ? 1 : 0.18)
+                        .frame(width: 3, height: 3)
+                }
+            }
+        } else if let level {
+            HStack(alignment: .bottom, spacing: 1.5) {
+                ForEach(0..<4, id: \.self) { bar in
+                    Capsule().opacity(bar < level ? 1 : 0.18)
+                        .frame(width: 2.5, height: 3 + CGFloat(bar) * 2.5)
+                }
+            }.frame(height: 11)
+        } else {
+            Text(compact ? "—" : "信号未知")
+                .font(.system(size: compact ? 11 : 9))
+                .foregroundStyle(.secondary)
         }
     }
 }

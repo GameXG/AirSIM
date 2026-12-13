@@ -40,11 +40,25 @@ public final class ShizukuBridgeUserService extends Binder {
     private String packageName = "";
     private boolean standalonePCM;
     private java.lang.Process bridgeProcess;
+    private com.airsim.bridge.HandsfreePermit handsfree;
     private boolean bridgeDesired;
-    private boolean shuttingDown;
+    private volatile boolean shuttingDown;
     private android.net.LocalServerSocket bridgeOwnership;
     private Context serviceContext;
     private volatile LocalOutputMuteController outputMute;
+    private volatile boolean outputFallback;
+    private volatile LocalAudioIsolationController localIsolation;
+    private LocalAudioIsolationController.Store isolationStore;
+    private final IsolationLease isolationLease = new IsolationLease();
+    private java.util.function.LongSupplier isolationClock = () -> System.nanoTime() / 1_000_000L;
+    private final java.util.concurrent.ScheduledExecutorService audioRecovery =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(task -> {
+                Thread thread = new Thread(task, "AirSIM-isolation-recovery"); thread.setDaemon(true); return thread;
+            });
+    private java.util.concurrent.ScheduledFuture<?> recoveryTask;
+    private int recoveryFailures;
+    private long nextRecoveryMillis;
+    private final java.util.concurrent.CountDownLatch shutdownComplete = new java.util.concurrent.CountDownLatch(1);
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
     private final PCMHealthEvidence pcmEvidence = new PCMHealthEvidence();
@@ -75,6 +89,7 @@ public final class ShizukuBridgeUserService extends Binder {
         try {
             String result = switch (code) {
                 case PrivilegedBridgeProtocol.TRANSACTION_START_BRIDGE -> ensureBridgeStarted();
+                case PrivilegedBridgeProtocol.TRANSACTION_HANDSFREE_PERMIT -> handsfreePermit(data.readInt());
                 case PrivilegedBridgeProtocol.TRANSACTION_STATUS -> status();
                 case PrivilegedBridgeProtocol.TRANSACTION_SET_LOCAL_OUTPUT_MUTED -> {
                     boolean target = data.readInt() != 0;
@@ -82,10 +97,21 @@ public final class ShizukuBridgeUserService extends Binder {
                     yield setLocalOutputMuted(target,
                             data.dataAvail() > 0 ? data.readString() : "vowlan");
                 }
+                case PrivilegedBridgeProtocol.TRANSACTION_SET_LOCAL_OUTPUT_POLICY ->
+                        setLocalOutputMuted(data.readInt() != 0, data.readString(), data.readString());
+                case PrivilegedBridgeProtocol.TRANSACTION_RENEW_ISOLATION_LEASE -> renewIsolationLease();
                 case PrivilegedBridgeProtocol.TRANSACTION_ENSURE_DIALER_ROLE -> ensureDialerRole();
                 case PrivilegedBridgeProtocol.TRANSACTION_AUDIO_SNAPSHOT -> audioSnapshot();
                 case PrivilegedBridgeProtocol.TRANSACTION_SEND_SMS ->
                         sendSms(data.readString(), data.readString(), data.readInt());
+                case PrivilegedBridgeProtocol.TRANSACTION_SEND_SMS_CONFIRMED ->
+                        sendSms(data.readString(), data.readString(), data.readInt(),
+                                data.createTypedArrayList(android.app.PendingIntent.CREATOR));
+                case PrivilegedBridgeProtocol.TRANSACTION_SMS_PREFLIGHT -> smsPreflight();
+                case PrivilegedBridgeProtocol.TRANSACTION_RESOLVE_SMS_SUBSCRIPTION ->
+                        resolveSmsSubscription(data.readString());
+                case PrivilegedBridgeProtocol.TRANSACTION_RESOLVE_SIM_METADATA ->
+                        resolveSIMMetadata(data.readString());
                 case PrivilegedBridgeProtocol.TRANSACTION_RECENT_SMS ->
                         recentSms(data.readLong(), data.readLong(), data.readInt());
                 default -> null;
@@ -101,60 +127,117 @@ public final class ShizukuBridgeUserService extends Binder {
         }
     }
 
+    /** Synthetic text division only; never calls a send API. */
+    private String smsPreflight() {
+        long identity = Binder.clearCallingIdentity();
+        String stage = "manager";
+        try {
+            SmsManager manager = smsManagerForSubscription(-1);
+            if (manager == null) return "error:no_service";
+            stage = "divide";
+            var parts = manager.divideMessage("AirSIM preflight");
+            return "ready:parts=" + (parts == null ? 0 : parts.size()) + " appops_attribution=true";
+        } catch (Exception error) {
+            StringBuilder result = new StringBuilder("error:" + stage + ":" + error.getClass().getSimpleName());
+            for (int i = 0; i < Math.min(5, error.getStackTrace().length); i++) {
+                var frame = error.getStackTrace()[i];
+                result.append(" at ").append(frame.getClassName()).append('.').append(frame.getMethodName());
+            }
+            return result.toString();
+        } finally { Binder.restoreCallingIdentity(identity); }
+    }
+
     private String sendSms(String destination, String body, int subscriptionId) {
+        return sendSms(destination, body, subscriptionId, null);
+    }
+
+    private String sendSms(String destination, String body, int subscriptionId,
+            ArrayList<android.app.PendingIntent> sentIntents) {
         if (serviceContext == null) return "error:no_context";
         if (destination == null || destination.trim().isEmpty()
                 || body == null || body.trim().isEmpty()) return "error:invalid";
         long identity = Binder.clearCallingIdentity();
+        String stage = "manager";
         try {
             SmsManager manager = smsManagerForSubscription(subscriptionId);
             if (manager == null) return "error:no_service";
+            stage = "divide";
             ArrayList<String> parts = manager.divideMessage(body);
             if (parts == null || parts.isEmpty()) return "error:divide";
+            if (sentIntents != null && (sentIntents.size() != parts.size()
+                    || sentIntents.contains(null))) return "error:prepare:callback_count";
+            stage = "send";
             if (parts.size() == 1) {
-                manager.sendTextMessage(destination, null, parts.get(0), null, null);
+                manager.sendTextMessage(destination, null, parts.get(0),
+                        sentIntents == null ? null : sentIntents.get(0), null);
             } else {
-                manager.sendMultipartTextMessage(destination, null, parts, null, null);
+                manager.sendMultipartTextMessage(destination, null, parts, sentIntents, null);
             }
             Log.i(TAG, "shizuku_sms_accepted segments=" + parts.size());
             return "ok:" + parts.size();
         } catch (SecurityException error) {
             Log.w(TAG, "shizuku_sms_permission_denied");
-            return "error:permission";
+            return "error:" + ("send".equals(stage) ? "send_unknown:" : "prepare:") + "SecurityException";
         } catch (Exception error) {
-            Log.w(TAG, "shizuku_sms_failed type=" + error.getClass().getSimpleName());
-            return "error:" + error.getClass().getSimpleName();
+            StringBuilder frames = new StringBuilder();
+            for (int i = 0; i < Math.min(6, error.getStackTrace().length); i++) {
+                var frame = error.getStackTrace()[i];
+                frames.append(" at ").append(frame.getClassName()).append('.').append(frame.getMethodName());
+            }
+            Log.w(TAG, "shizuku_sms_failed stage=" + stage + " type=" + error.getClass().getSimpleName() + frames);
+            return "error:" + ("send".equals(stage) ? "send_unknown:" : "prepare:") + error.getClass().getSimpleName();
         } finally {
             Binder.restoreCallingIdentity(identity);
         }
     }
 
     private SmsManager smsManagerForSubscription(int subscriptionId) throws Exception {
-        if (Build.VERSION.SDK_INT >= 30) {
-            // app_process does not run the app startup that initializes telephony's service registry.
-            Class<?> initializer = Class.forName("android.telephony.TelephonyFrameworkInitializer");
-            synchronized (initializer) {
-                if (initializer.getMethod("getTelephonyServiceManager").invoke(null) == null) {
-                    Class<?> manager = Class.forName("android.os.TelephonyServiceManager");
-                    initializer.getMethod("setTelephonyServiceManager", manager)
-                            .invoke(null, manager.getConstructor().newInstance());
-                }
+        return PrivilegedSmsRuntime.manager(serviceContext, subscriptionId);
+    }
+
+    private String resolveSmsSubscription(String key) {
+        if (serviceContext == null || key == null || key.isEmpty() || key.length() > 8192) return "-1";
+        long identity = Binder.clearCallingIdentity();
+        try {
+            // Initialize the telephony registry and obtain a correctly attributed
+            // shell context, just as the existing authorized SMS sender does.
+            smsManagerForSubscription(-1);
+            Context context = serviceContext;
+            if (Process.myUid() == 2000) {
+                Class<?> activityThread = Class.forName("android.app.ActivityThread");
+                Object thread = activityThread.getMethod("currentActivityThread").invoke(null);
+                Context system = (Context) activityThread.getMethod("getSystemContext").invoke(thread);
+                context = system.createPackageContext("com.android.shell", 0);
             }
-        }
-        Context context = serviceContext;
-        if (Process.myUid() == 2000) {
-            // Use a system-derived shell context rather than attributing the send to the APK.
-            Class<?> activityThread = Class.forName("android.app.ActivityThread");
-            Object thread = activityThread.getMethod("currentActivityThread").invoke(null);
-            Context system = (Context) activityThread.getMethod("getSystemContext").invoke(thread);
-            context = system.createPackageContext("com.android.shell", 0);
-        }
-        if (Build.VERSION.SDK_INT >= 31) {
-            SmsManager base = context.getSystemService(SmsManager.class);
-            return base == null || subscriptionId < 0 ? base : base.createForSubscriptionId(subscriptionId);
-        }
-        return subscriptionId < 0 ? SmsManager.getDefault()
-                : SmsManager.getSmsManagerForSubscriptionId(subscriptionId);
+            int subscription = DefaultCallAccount.smsSubscription(DefaultCallAccount.snapshot(context), key);
+            var subscriptions = context.getSystemService(android.telephony.SubscriptionManager.class);
+            if (subscriptions == null || subscriptions.getActiveSubscriptionInfo(subscription) == null) return "-1";
+            return Integer.toString(subscription);
+        } catch (Exception error) { return "-1"; }
+        finally { Binder.restoreCallingIdentity(identity); }
+    }
+
+    private String resolveSIMMetadata(String key) {
+        if (serviceContext == null || key == null || key.isEmpty() || key.length() > 8192) return "{}";
+        long identity = Binder.clearCallingIdentity();
+        try {
+            Context context = PrivilegedSmsRuntime.prepare(serviceContext);
+            var snapshot = DefaultCallAccount.snapshot(context);
+            if (!snapshot.error().isEmpty()) return "{}";
+            DefaultCallAccount.Account matched = null;
+            for (var account : snapshot.accounts()) {
+                if (!key.equals(account.key())) continue;
+                if (matched != null) return "{}"; // ambiguous account, never guess
+                matched = account;
+            }
+            if (matched == null || matched.subscriptionId() < 0
+                    || matched.slotIndex() < 0 || matched.slotIndex() >= 8) return "{}";
+            // No ICCID, phone number or other account's data crosses the Binder reply.
+            return new JSONObject().put("sub_id", matched.subscriptionId())
+                    .put("slot_index", matched.slotIndex()).put("carrier_name", matched.carrierName())
+                    .put("is_embedded", matched.embedded()).put("is_default_voice", matched.defaultVoice()).toString();
+        } catch (Exception error) { return "{}"; }
+        finally { Binder.restoreCallingIdentity(identity); }
     }
 
     private String recentSms(long afterId, long cutoffMillis, int limit) {
@@ -196,7 +279,26 @@ public final class ShizukuBridgeUserService extends Binder {
         }
     }
 
-    private String ensureBridgeStarted() throws IOException {
+    private String handsfreePermit(int port) throws Exception {
+        // RootBridgeMain is in-process and authenticates its own transport. For
+        // Shizuku require the installing application's UID, not any Binder peer.
+        int caller = Binder.getCallingUid();
+        if (serviceContext == null || (caller != serviceContext.getApplicationInfo().uid
+                && !(caller == 0 && Process.myUid() == 0))) return "";
+        if (port == 0 && standalonePCM && !shuttingDown) {
+            long identity = Binder.clearCallingIdentity();
+            try { return com.airsim.bridge.VirtualHandsfree.probe(serviceContext); }
+            finally { Binder.restoreCallingIdentity(identity); }
+        }
+        synchronized (lock) {
+            if (!standalonePCM || shuttingDown || handsfree == null || bridgeProcess == null
+                    || !bridgeProcess.isAlive() || bridgeOwnership == null) return "";
+            return java.util.Base64.getEncoder().encodeToString(
+                    handsfree.issue(port, android.os.SystemClock.elapsedRealtime()));
+        }
+    }
+
+    private synchronized String ensureBridgeStarted() throws IOException {
         synchronized (lock) {
             verifyIdentity();
             if (shuttingDown) throw new IOException("privileged service is stopping");
@@ -214,6 +316,13 @@ public final class ShizukuBridgeUserService extends Binder {
             if (bridgeOwnership == null) {
                 bridgeOwnership = new android.net.LocalServerSocket("airsim-pcm-owner-" + packageName);
             }
+        }
+        // Recovery belongs to the exclusive PCM owner. A second supervisor must
+        // never restore a journal belonging to the first supervisor's live call.
+        // Do not hold lock while acquiring audioLock (shutdown takes them in reverse).
+        try { recoverInterruptedIsolation(); }
+        catch (Exception error) { throw new IOException("上次本机音频隔离尚未恢复，请稍后重试", error); }
+        synchronized (lock) {
             stopStaleAudioBridges();
             List<String> command = new ArrayList<>();
             command.add("/system/bin/app_process");
@@ -225,7 +334,21 @@ public final class ShizukuBridgeUserService extends Binder {
             command.add("7580");
             ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
             builder.environment().put("CLASSPATH", sourceApk);
+            handsfree = null;
+            if (standalonePCM) builder.environment().put("AIRSIM_PRIVATE_STDIN", "1");
             bridgeProcess = builder.start();
+            if (standalonePCM) {
+                byte[] key = new byte[com.airsim.bridge.HandsfreePermit.KEY_SIZE];
+                try (var pipe = bridgeProcess.getOutputStream()) {
+                    new java.security.SecureRandom().nextBytes(key);
+                    pipe.write(key);
+                    pipe.flush();
+                    handsfree = new com.airsim.bridge.HandsfreePermit(key);
+                } catch (IOException unavailable) {
+                    handsfree = null;
+                    Log.w(TAG, "optional handsfree channel unavailable");
+                } finally { java.util.Arrays.fill(key, (byte) 0); }
+            }
             pcmEvidence.reset();
             java.lang.Process launched = bridgeProcess;
             Thread monitor = new Thread(() -> monitorBridge(launched), "airsim-shizuku-pcm-monitor");
@@ -321,64 +444,172 @@ public final class ShizukuBridgeUserService extends Binder {
         return setLocalOutputMuted(muted, "vowlan");
     }
 
-    /**
-     * @param strategy "voble" or "vowlan". Both currently resolve to the vendor's
-     *                 capture-safe policy on capture-coupled HALs (Samsung must never
-     *                 use index 0, which also silences the forwarded VOICE_DOWNLINK).
-     */
-    private String setLocalOutputMuted(boolean muted, String strategy) throws Exception {
+    private String setLocalOutputMuted(boolean muted, String transport) throws Exception {
+        return setLocalOutputMuted(muted, transport, "minimum_nonzero_volume");
+    }
+
+    private String setLocalOutputMuted(boolean muted, String transport, String policy) throws Exception {
         synchronized (audioLock) {
             verifyIdentity();
-            LocalOutputMuteController.Strategy desired = "voble".equals(strategy)
-                    ? LocalOutputMuteController.vobleStrategy()
-                    : LocalOutputMuteController.vowlanStrategy();
-            if (outputMute != null && !outputStrategy.equals(strategy)) {
-                // A different policy now owns the stream. Restoring the old snapshot can
-                // only be trusted when it is still muted; if we are not applying a new
-                // restriction, the old policy's release below is the restore path.
-                if (!muted) {
-                    try { outputMute.setMuted(false); }
-                    catch (Exception ignored) { /* release path below still runs */ }
-                }
-                // Never let a stale minimum-volume snapshot leak into the next policy.
-                outputMute.suspend();
-                if (!muted) {
-                    outputMute = null;
-                    outputStrategy = strategy;
-                    return "local_output_unchanged";
-                }
+            if (muted && shuttingDown) throw new IOException("privileged service is stopping");
+            LocalOutputMuteController.Strategy desired = LocalOutputMuteController.wireStrategy(policy);
+            outputStrategy = "voble".equals(transport) ? "voble" : "vowlan";
+            boolean outputOnly = desired == LocalOutputMuteController.Strategy.OUTPUT_ONLY;
+            boolean full = desired == LocalOutputMuteController.Strategy.ISOLATE_LOCAL;
+            if (!muted || !outputOnly) outputFallback = false;
+            if (localIsolation != null && (!muted || (!outputOnly && !full) || localIsolation.controlsMic() != full)) {
+                isolationLease.revoke();
+                localIsolation.setIsolated(false);
+                localIsolation = null;
+                if (!muted && outputMute == null) return "local_audio_isolation_restored verified=true";
             }
-            outputStrategy = strategy;
-            if (outputMute == null && !muted) return "local_output_unchanged";
-            Exception failure = null;
-            if (outputMute == null) {
-                outputMute = new LocalOutputMuteController(audioBackend(), desired);
-            } else if (!muted || outputMute.policyName().equals(LocalOutputMuteController.policyName(desired))) {
-                return outputMute.setMuted(muted);
-            } else {
-                outputMute = new LocalOutputMuteController(audioBackend(), desired);
+            if (!muted) {
+                if (outputMute == null) return "local_output_unchanged";
+                String result = outputMute.setMuted(false);
+                outputMute = null;
+                return result;
             }
+            if (outputOnly || full) {
+                synchronized (lock) {
+                    if (bridgeOwnership == null)
+                        throw new IOException("isolation requires exclusive PCM ownership");
+                }
+                AudioManager audio = shellAudioManager();
+                if (audioOperations.run(audio::getMode) != AudioManager.MODE_IN_CALL)
+                    throw new IOException("physical audio isolation requires carrier call mode");
+                if (!outputFallback) {
+                    if (outputMute != null) {
+                        outputMute.setMuted(false);
+                        outputMute = null;
+                    }
+                    try {
+                        if (localIsolation == null)
+                            localIsolation = new LocalAudioIsolationController(isolationBackend(audio), isolationStore());
+                        isolationLease.renew(isolationClock.getAsLong());
+                        scheduleAudioRecovery();
+                        return localIsolation.setIsolated(true, full);
+                    } catch (Exception error) {
+                        // Never stack a stream policy on an outstanding native restore.
+                        // A failed ROM probe stays disabled until this owner releases audio.
+                        if (full || (localIsolation != null && localIsolation.pendingRestore())
+                                || error instanceof InterruptedException || error instanceof java.util.concurrent.TimeoutException)
+                            throw error;
+                        isolationLease.revoke();
+                        localIsolation = null;
+                        outputFallback = true;
+                    }
+                }
+                desired = LocalOutputMuteController.Strategy.MINIMUM_NONZERO_VOLUME;
+            }
+            if (outputMute != null && !outputMute.policyName().equals(LocalOutputMuteController.policyName(desired))) {
+                // Restore the previous reduction before preserving user volume.
+                // Keep the old snapshot if restoration fails so cleanup can retry.
+                outputMute.setMuted(false);
+                outputMute = null;
+            }
+            if (outputMute == null) outputMute = new LocalOutputMuteController(audioBackend(), desired);
+            // A transport change does not own a new volume snapshot: all modes
+            // obey this separate, user-selected output/capture policy.
+            String result = outputMute.setMuted(true);
+            return outputFallback ? result + " output_fallback=true" : result;
+        }
+    }
+
+    private LocalAudioIsolationController.Store isolationStore() throws Exception {
+        if (isolationStore == null) isolationStore = IsolationRecoveryJournal.forPackage(packageName);
+        return isolationStore;
+    }
+
+    /** Restore a persisted same-boot snapshot before a restarted bridge accepts new media. */
+    private void recoverInterruptedIsolation() throws Exception {
+        synchronized (audioLock) {
+            if (localIsolation != null) {
+                if (localIsolation.restoring() || isolationLease.expired(isolationClock.getAsLong())) {
+                    localIsolation.setIsolated(false);
+                    localIsolation = null;
+                }
+                return;
+            }
+            if (isolationStore == null && (packageName.isEmpty() || !IsolationRecoveryJournal.hasSavedState(packageName))) return;
+            if (isolationStore().read() == null) return;
+            localIsolation = new LocalAudioIsolationController(isolationBackend(shellAudioManager()), isolationStore());
+            isolationLease.revoke();
+            scheduleAudioRecovery();
+            localIsolation.setIsolated(false);
+            localIsolation = null;
+        }
+    }
+
+    private String renewIsolationLease() throws IOException {
+        synchronized (audioLock) {
+            verifyIdentity();
+            if (shuttingDown) throw new IOException("privileged service is stopping");
+            // Renewal cannot reapply isolation after expiry, failed cleanup, or another call.
+            if (localIsolation != null && !localIsolation.restoring()
+                    && !isolationLease.expired(isolationClock.getAsLong()))
+                isolationLease.renew(isolationClock.getAsLong());
+            return "isolation_lease_checked";
+        }
+    }
+
+    /** Also runs after the App dies; no App callback or successful PCM query is required. */
+    private void scheduleAudioRecovery() {
+        if (recoveryTask == null || recoveryTask.isDone())
+            recoveryTask = audioRecovery.scheduleWithFixedDelay(this::recoverAudioTick, 1, 1, TimeUnit.SECONDS);
+    }
+
+    private void recoverAudioTick() {
+        synchronized (audioLock) {
+            if (isolationClock.getAsLong() < nextRecoveryMillis) return;
+            if (shuttingDown) { finishAudioShutdown(); return; }
+            if (localIsolation == null) {
+                if (recoveryTask != null) recoveryTask.cancel(false);
+                recoveryTask = null;
+                return;
+            }
+            if (!localIsolation.restoring() && !isolationLease.expired(isolationClock.getAsLong())) return;
+            isolationLease.revoke();
             try {
-                return outputMute.setMuted(muted);
+                localIsolation.setIsolated(false);
+                localIsolation = null;
+                recoveryFailures = 0;
+                nextRecoveryMillis = 0;
+                Log.i(TAG, "experimental isolation restored after lease loss or failed operation");
             } catch (Exception error) {
-                failure = error;
-            }
-            // A verified mute may be refused (e.g. shell cannot change the mute bit).
-            // Fall back to the vendor's inaudible strategy instead of leaving the
-            // downlink audible; if that also fails the original error is reported.
-            if (desired != LocalOutputMuteController.Strategy.MUTE) throw failure;
-            LocalOutputMuteController fallback = new LocalOutputMuteController(
-                    audioBackend(), LocalOutputMuteController.strategyForManufacturer(
-                    android.os.Build.MANUFACTURER));
-            if (fallback.policyName().equals(LocalOutputMuteController.policyName(desired))) throw failure;
-            outputMute = fallback;
-            try {
-                return fallback.setMuted(muted) + " fallback=verified_mute_refused";
-            } catch (Exception fallbackFailure) {
-                fallbackFailure.addSuppressed(failure);
-                throw fallbackFailure;
+                // Bounded operations cannot interrupt a late OEM write. Keep the original
+                // snapshot and executor alive so the next tick restores AFTER that write.
+                Log.w(TAG, "experimental isolation restoration pending", error);
+                deferAudioRecovery();
             }
         }
+    }
+
+    private void deferAudioRecovery() {
+        // Keep the recoverable snapshot, but do not hammer a failing OEM audio service.
+        long delay = Math.min(10_000L, 1_000L << Math.min(recoveryFailures++, 4));
+        recoveryFailures = Math.min(recoveryFailures, 5);
+        nextRecoveryMillis = isolationClock.getAsLong() + delay;
+    }
+
+    private LocalAudioIsolationController.Api isolationBackend(AudioManager audio) throws Exception {
+        SystemCallOutputPolicy policy = new SystemCallOutputPolicy();
+        return new LocalAudioIsolationController.Api() {
+            public boolean microphoneMuted() throws Exception {
+                return audioOperations.run(audio::isMicrophoneMute);
+            }
+            public void microphoneMuted(boolean muted) throws Exception {
+                audioOperations.run(() -> { audio.setMicrophoneMute(muted); return null; });
+            }
+            public boolean streamMuted() throws Exception {
+                return audioOperations.run(() -> audio.isStreamMute(AudioManager.STREAM_VOICE_CALL));
+            }
+            public int index(int device) throws Exception {
+                return audioOperations.run(() -> policy.index(device));
+            }
+            public void set(int device, int index, boolean muted) throws Exception {
+                audioOperations.run(() -> { policy.set(device, index, muted); return null; });
+            }
+        };
     }
 
     private LocalOutputMuteController.Backend audioBackend() throws Exception {
@@ -440,19 +671,33 @@ public final class ShizukuBridgeUserService extends Binder {
         }
         // Read-only OEM queries must not monopolize the lock needed to restore local audio.
         AudioManager audio = shellAudioManager();
+        LocalOutputMuteController volume = outputMute;
         return audioOperations.run(() -> "muted=" + audio.isStreamMute(AudioManager.STREAM_VOICE_CALL)
-                + " volume=" + (outputMute != null && outputMute.usesMinimumVolume()
+                + " volume=" + (volume != null && volume.usesMinimumVolume()
                     ? audibleCallVolume(audio) : audio.getStreamVolume(AudioManager.STREAM_VOICE_CALL))
                 + " mode=" + audio.getMode() + " speaker=" + audio.isSpeakerphoneOn()
                 + " pcm=" + pcmRunning + " output_transport=" + outputStrategy + " output_policy="
-                + outputPolicyDiagnostic()
+                + outputPolicyDiagnostic() + " output_fallback=" + outputFallback
+                + isolationSnapshot(audio)
                 + " " + pcmEvidence.snapshot());
     }
 
+    /** Called inside the bounded read operation; do not nest an audioOperations.run here. */
+    private String isolationSnapshot(AudioManager audio) throws Exception {
+        LocalAudioIsolationController current = localIsolation;
+        if (current == null) return "";
+        SystemCallOutputPolicy policy = new SystemCallOutputPolicy();
+        return (current.controlsMic() ? " mic_muted=" + audio.isMicrophoneMute() : "")
+                + " earpiece_index=" + policy.index(1) + " speaker_index=" + policy.index(2);
+    }
+
     private String outputPolicyDiagnostic() {
+        LocalAudioIsolationController isolation = localIsolation;
+        if (isolation != null) return isolation.controlsMic() ? "isolate_local" : "output_only";
         LocalOutputMuteController current = outputMute;
-        if (current != null && current.usesMinimumVolume())
-            return current.policyName() + " minimum_volume=" + current.targetMinimumVolume();
+        if (current != null)
+            return current.policyName() + (current.usesMinimumVolume()
+                    ? " minimum_volume=" + current.targetMinimumVolume() : " independent_output_control=false");
         return callOutputPolicyMute != null && callOutputPolicyMute.applied() ? "zero_readback" : "not_applied";
     }
 
@@ -512,12 +757,15 @@ public final class ShizukuBridgeUserService extends Binder {
     }
 
     private String statusLocked() {
+        LocalAudioIsolationController isolation = localIsolation;
+        LocalOutputMuteController volume = outputMute;
         return "uid=" + Process.myUid()
-                + " service_revision=11"
+                + " service_revision=16"
                 + " pcm=" + (bridgeProcess != null && bridgeProcess.isAlive() ? "running" : "stopped")
-                + " local_output=" + (outputMute != null && outputMute.isVerifiedMinimum() ? "minimum"
-                    : outputMute != null && outputMute.isVerifiedMuted() ? "muted" : "normal")
-                + " output_policy=" + outputPolicyDiagnostic()
+                + " local_output=" + (isolation != null && isolation.verified() ? (isolation.controlsMic() ? "isolated" : "output_zero")
+                    : volume != null && volume.isVerifiedMinimum() ? "minimum"
+                    : volume != null && volume.isVerifiedMuted() ? "muted" : "normal")
+                + " output_policy=" + outputPolicyDiagnostic() + " output_fallback=" + outputFallback
                 + " " + pcmEvidence.snapshot();
     }
 
@@ -529,12 +777,13 @@ public final class ShizukuBridgeUserService extends Binder {
 
     public void destroy() {
         shutdown();
-        System.exit(0);
+        if (shutdownComplete.getCount() == 0) System.exit(0);
+        else new Thread(() -> { awaitShutdown(); System.exit(0); }, "AirSIM-audio-exit").start();
     }
 
     synchronized void shutdown() {
         synchronized (lock) {
-            if (shuttingDown) return;
+            if (shuttingDown) { return; } // Recovery continues independently until verified.
             shuttingDown = true;
             bridgeDesired = false;
             if (bridgeProcess != null) {
@@ -548,15 +797,41 @@ public final class ShizukuBridgeUserService extends Binder {
             }
             bridgeProcess = null;
         }
-        try { setLocalOutputMuted(false); }
-        catch (Throwable error) { Log.w(TAG, "restore output during destroy failed", error); }
-        audioOperations.close();
-        synchronized (lock) {
-            if (bridgeOwnership != null) {
-                try { bridgeOwnership.close(); } catch (IOException ignored) {}
-                bridgeOwnership = null;
-            }
+        synchronized (audioLock) {
+            isolationLease.revoke();
+            finishAudioShutdown();
         }
+    }
+
+    /** Keep both the recovery worker and PCM ownership until the original state is restored. */
+    private void finishAudioShutdown() {
+        if (shutdownComplete.getCount() == 0) return;
+        try {
+            setLocalOutputMuted(false);
+            synchronized (lock) {
+                if (bridgeOwnership != null) {
+                    try { bridgeOwnership.close(); }
+                    catch (IOException error) { Log.w(TAG, "PCM ownership close failed", error); }
+                    bridgeOwnership = null;
+                }
+            }
+            audioOperations.close();
+            audioRecovery.shutdown();
+            shutdownComplete.countDown();
+        } catch (Exception error) {
+            Log.w(TAG, "audio restore pending; retaining recovery worker and snapshot", error);
+            deferAudioRecovery();
+            scheduleAudioRecovery();
+        }
+    }
+
+    void awaitShutdown() {
+        boolean interrupted = false;
+        for (;;) {
+            try { shutdownComplete.await(); break; }
+            catch (InterruptedException error) { interrupted = true; }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
     }
 
     private static String safeMessage(Throwable error) {

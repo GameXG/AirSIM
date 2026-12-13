@@ -62,6 +62,7 @@ public final class RootBridgeMain {
                 }
             } finally {
                 service.shutdown();
+                service.awaitShutdown();
                 new File(args[2]).delete();
             }
             System.exit(0); // Binder pool threads otherwise keep this app_process alive.
@@ -151,13 +152,23 @@ public final class RootBridgeMain {
                     code = PrivilegedBridgeProtocol.TRANSACTION_SET_LOCAL_OUTPUT_MUTED;
                     data.writeInt(request.optBoolean("muted", false) ? 1 : 0);
                 }
+                case "output_policy" -> {
+                    code = PrivilegedBridgeProtocol.TRANSACTION_SET_LOCAL_OUTPUT_POLICY;
+                    data.writeInt(request.optBoolean("muted", false) ? 1 : 0);
+                    data.writeString(request.optString("transport", "vowlan"));
+                    data.writeString(request.getString("policy"));
+                }
+                case "handsfree_permit" -> {
+                    code = PrivilegedBridgeProtocol.TRANSACTION_HANDSFREE_PERMIT;
+                    data.writeInt(request.getInt("port"));
+                }
                 case "audio_snapshot" -> code = PrivilegedBridgeProtocol.TRANSACTION_AUDIO_SNAPSHOT;
+                case "renew_isolation" -> code = PrivilegedBridgeProtocol.TRANSACTION_RENEW_ISOLATION_LEASE;
                 case "ensure_dialer_role" -> code = PrivilegedBridgeProtocol.TRANSACTION_ENSURE_DIALER_ROLE;
                 case "send_sms" -> {
-                    code = PrivilegedBridgeProtocol.TRANSACTION_SEND_SMS;
-                    data.writeString(request.optString("destination", ""));
-                    data.writeString(request.optString("body", ""));
-                    data.writeInt(request.optInt("subscription_id", -1));
+                    // Retired: SMS now uses a separate helper with App-owned sent
+                    // callbacks. Do not block this PCM supervisor waiting for SMS.
+                    return "error:prepare:confirmed_sms_required";
                 }
                 default -> throw new IllegalArgumentException("unknown operation");
             }
@@ -180,7 +191,7 @@ public final class RootBridgeMain {
         }
     }
 
-    private static Context appContext(String packageName) throws Exception {
+    static Context appContext(String packageName) throws Exception {
         Class<?> activityThread = Class.forName("android.app.ActivityThread");
         Object thread = activityThread.getMethod("currentActivityThread").invoke(null);
         if (thread == null) thread = activityThread.getMethod("systemMain").invoke(null);

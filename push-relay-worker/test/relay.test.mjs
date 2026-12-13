@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, webcrypto } from "node:crypto";
 import test from "node:test";
+import { validSIMAccountID, simSlots } from "../src/sim-slots.mjs";
+const androidSIM = "com.android.phone/com.android.services.telephony.TelephonyConnectionService\nopaque-account-2\nUserHandle{0}";
 import worker, {
   bindMediaOwner,
   applyCallLifecycle,
@@ -1053,7 +1055,7 @@ test("dashboard virtual call requires auth, validates fields, and rate limits a 
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test("relay sends iPhone VoIP, Watch VoIP, mirror alert, and SMS on distinct APNs topics", async () => {
+test("relay sends VoIP and SMS on distinct APNs topics without a second iPhone ringing alert", async () => {
   const env = testEnvironment();
   await worker.fetch(post("/v1/devices/register", registration), env);
   const captured = [];
@@ -1075,14 +1077,14 @@ test("relay sends iPhone VoIP, Watch VoIP, mirror alert, and SMS on distinct APN
     assert.equal(call.status, 202);
     const sms = await worker.fetch(post("/v1/events/sms", {
       event: "incoming_sms", device_id: registration.device_id,
-      device_secret: registration.device_secret, delivery_id: "sms-1",
+      device_secret: registration.device_secret, delivery_id: "sms-1", agent_id: "android-test",
       sender: "10010", content: "余额提醒", sim_slot: "SIM 2", timestamp: now.toISOString(),
     }), env);
     assert.equal(sms.status, 202);
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.equal(captured.length, 5);
+  assert.equal(captured.length, 4);
   assert.equal(captured[0].options.headers["apns-push-type"], "voip");
   assert.equal(captured[0].options.headers["apns-topic"], "com.example.airsim.voip");
   assert.equal(captured[0].options.headers["apns-collapse-id"], "d9b59660-05bb-4ea8-9aeb-4505b35c93f9");
@@ -1093,21 +1095,19 @@ test("relay sends iPhone VoIP, Watch VoIP, mirror alert, and SMS on distinct APN
   assert.equal(captured[1].options.headers["apns-collapse-id"], "d9b59660-05bb-4ea8-9aeb-4505b35c93f9");
   assert.equal(captured[1].payload.event, "incoming_call");
   assert.equal(captured[1].payload.call_secret, "watch-call-secret-0123456789abcdef");
-  assert.equal(captured[2].options.headers["apns-push-type"], "alert");
-  assert.equal(captured[2].options.headers["apns-topic"], "com.example.airsim");
-  assert.equal(captured[2].payload.event, "incoming_call_mirror");
-  assert.equal(captured[2].payload.aps.alert.title, "10010");
-  assert.equal(captured[3].options.headers["apns-push-type"], "liveactivity");
-  assert.equal(captured[3].options.headers["apns-topic"], "com.example.airsim.push-type.liveactivity");
-  assert.equal(captured[3].payload.aps.event, "start");
-  assert.equal(captured[3].payload.aps["input-push-token"], 1);
-  assert.equal(captured[3].payload.aps["attributes-type"], "AirSIMCallActivityAttributes");
-  assert.equal(captured[3].payload.aps["content-state"].callID, "call-1");
-  assert.equal(captured[4].options.headers["apns-push-type"], "alert");
-  assert.equal(captured[4].options.headers["apns-topic"], "com.example.airsim");
-  assert.equal(captured[4].payload.aps.alert.body, "余额提醒");
-  assert.equal(captured[4].payload.aps.alert.subtitle, "接收于 SIM 2");
-  assert.equal(captured[4].payload.sim_slot, "SIM 2");
+  assert.equal(captured[2].options.headers["apns-push-type"], "liveactivity");
+  assert.equal(captured[2].options.headers["apns-topic"], "com.example.airsim.push-type.liveactivity");
+  assert.equal(captured[2].payload.aps.event, "start");
+  assert.equal(captured[2].payload.aps["input-push-token"], 1);
+  assert.equal(captured[2].payload.aps["attributes-type"], "AirSIMCallActivityAttributes");
+  assert.equal(captured[2].payload.aps["content-state"].callID, "call-1");
+  assert.equal(captured[3].options.headers["apns-push-type"], "alert");
+  assert.equal(captured[3].options.headers["apns-topic"], "com.example.airsim");
+  assert.equal(captured[3].payload.aps.alert.body, "余额提醒");
+  assert.equal(captured[3].payload.aps["mutable-content"], 1, "plaintext SMS also runs duplicate reconciliation in the extension");
+  assert.equal(captured[3].payload.aps.alert.subtitle, "接收于 SIM 2");
+  assert.equal(captured[3].payload.sim_slot, "SIM 2");
+  assert.equal(captured[3].payload.agent_id, "android-test");
 
   const storedCall = JSON.parse(await env.DEVICES.get("call:d9b59660-05bb-4ea8-9aeb-4505b35c93f9"));
   assert.equal(storedCall.device_id, registration.device_id);
@@ -1190,7 +1190,7 @@ test("incoming call retries deduplicate VoIP and Watch alert by call UUID", asyn
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.equal(captured.length, 4);
+  assert.equal(captured.length, 3);
 });
 
 test("registered ActivityKit update token is preferred over push-to-start and owner updates it", async () => {
@@ -1350,10 +1350,9 @@ test("legacy Agent call remains available on iPhone while Watch media is skipped
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.equal(captured.length, 3);
+  assert.equal(captured.length, 2);
   assert.equal(captured[0].options.headers["apns-topic"], "com.example.airsim.voip");
-  assert.equal(captured[1].options.headers["apns-push-type"], "alert");
-  assert.equal(captured[2].options.headers["apns-push-type"], "liveactivity");
+  assert.equal(captured[1].options.headers["apns-push-type"], "liveactivity");
 });
 
 test("call websocket authenticates the per-call secret before reaching its durable object", async () => {
@@ -1468,6 +1467,25 @@ test("relay forwards binary PCM in both directions only to the claimed iPhone", 
 
   assert.deepEqual(agent.sent, [uplink]);
   assert.deepEqual(iphone.sent, [downlink]);
+  assert.deepEqual(watch.sent, []);
+});
+
+test("carrier ACTIVE reaches the media owner before any PCM on the shared cloud/ECS relay", () => {
+  const agent = new MemoryMediaSocket("agent");
+  const iphone = new MemoryMediaSocket("iphone");
+  const watch = new MemoryMediaSocket("watch");
+  const state = new MemoryMediaState([agent, iphone, watch]);
+  const session = new CallMediaSession(state, {});
+  const identity = { call_id: "carrier-active", call_uuid: "d9b59660-05bb-4ea8-9aeb-4505b35c93f9", generation: 3 };
+  session.webSocketMessage(iphone, JSON.stringify({ ...identity, action: "answer" }));
+  iphone.sent = []; watch.sent = [];
+  // No binary frames/PCM READY are required to deliver a carrier fact.
+  for (const status of ["answer_ok", "early_media_unavailable", "active"]) {
+    const message = JSON.stringify({ ...identity, status });
+    session.webSocketMessage(agent, message);
+    assert.equal(iphone.sent.at(-1), message);
+  }
+  assert.deepEqual(iphone.sent.map(JSON.parse).map(v => v.status), ["answer_ok", "early_media_unavailable", "active"]);
   assert.deepEqual(watch.sent, []);
 });
 
@@ -2082,4 +2100,231 @@ test("SMS SIM selection survives durable delivery only to its target Android", a
     assert.equal((await worker.fetch(post("/v2/commands/enqueue", {
       ...payload, command_id: crypto.randomUUID(), sim_account: bad}), env)).status, 400);
   }
+});
+
+test("relay preserves optional early media negotiation and scoped status without changing call state", () => {
+  const agent = new MemoryMediaSocket("agent");
+  const iphone = new MemoryMediaSocket("iphone");
+  const state = new MemoryMediaState([agent, iphone]);
+  const session = new CallMediaSession(state, {});
+  const identity = { call_id: "carrier", call_uuid: "d9b59660-05bb-4ea8-9aeb-4505b35c93f9", generation: 8 };
+  session.webSocketMessage(iphone, JSON.stringify({ action: "answer", ...identity, early_media_version: 1, audio_buffer_version: 1, audio_buffer_mode: "manual", audio_buffer_ms: 720 }));
+  assert.equal(JSON.parse(agent.sent.at(-1)).early_media_version, 1);
+  const forwarded = JSON.parse(agent.sent.at(-1));
+  assert.equal(forwarded.audio_buffer_version, 1);
+  assert.equal(forwarded.audio_buffer_mode, "manual");
+  assert.equal(forwarded.audio_buffer_ms, 720);
+  assert.equal(forwarded.call_uuid, identity.call_uuid);
+  assert.equal(forwarded.generation, identity.generation);
+  const ready = JSON.stringify({ status: "early_media_ready_v1", ...identity });
+  session.webSocketMessage(agent, ready);
+  assert.equal(iphone.sent.at(-1), ready);
+  assert.equal(iphone.sent.some(message => typeof message === "string" && JSON.parse(message).status === "active"), false);
+});
+
+test("PR33 missed notifications require explicit facts and isolate agent/generation", async () => {
+  const env = testEnvironment();
+  await worker.fetch(post("/v1/devices/register", registration), env);
+  const captured = [], originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    captured.push({ options, payload: JSON.parse(options.body) });
+    return new Response("", { status: 200 });
+  };
+  const base = {event:"call_owner", device_id:registration.device_id, device_secret:registration.device_secret,
+    call_id:"native-call", call_uuid:"d9b59660-05bb-4ea8-9aeb-4505b35c93f9", agent_id:"phone-a",
+    generation:1, owner:"android", direction:"incoming", phase:"ended", number:"10086", slot_index:1};
+  try {
+    const send = async event => {
+      const response = await worker.fetch(post("/v1/events/call-owner", event), env);
+      assert.equal(response.status, 202);
+    };
+    await send(base);
+    assert.equal(captured.at(-1).options.headers["apns-push-type"], "background");
+    await send({...base, generation:2, missed:true});
+    assert.equal(captured.at(-1).options.headers["apns-push-type"], "alert");
+    assert.equal(captured.at(-1).payload.agent_id, "phone-a");
+    assert.match(captured.at(-1).payload.aps.alert.body, /10086.*SIM 2/);
+    assert.equal(captured.at(-1).payload.aps.sound, undefined);
+    const count = captured.length;
+    await send({...base, generation:2, missed:true});
+    await send({...base, generation:2, phase:"active"});
+    assert.equal(captured.length, count);
+    await send({...base, generation:2, agent_id:"phone-b", phase:"active"});
+    await send({...base, generation:2, agent_id:"phone-b", missed:true});
+    assert.equal(captured.at(-1).payload.missed, false);
+    await send({...base, generation:3, direction:"outgoing", missed:true});
+    assert.equal(captured.at(-1).options.headers["apns-push-type"], "background");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("cloud SIM roster is authenticated, Agent scoped, bounded and clears on removal", async () => {
+  const env = testEnvironment(); env.STATUS = new MemoryStatusNamespace();
+  await worker.fetch(post("/v1/devices/register", registration), env);
+  const auth = {device_id: registration.device_id, device_secret: registration.device_secret};
+  const heartbeat = { ...auth, event:"agent_heartbeat", agent_id:"android-A", at_ok:true, cellular_state:"registered" };
+  const slots = [{id:androidSIM, label:"SIM 1", slot_index:0, default:true, signal:{level:1,observed_at_ms:Date.now()}},
+    {id:"account-A/2", label:"SIM 2", slot_index:1, default:false, signal:{level:4,observed_at_ms:Date.now()}}];
+  const send = body => worker.fetch(post("/v1/events/heartbeat", body), env);
+  const status = async () => (await (await worker.fetch(post("/v1/devices/status", auth),env)).json()).agents;
+  assert.equal((await send({...heartbeat,sim_slots:slots})).status,202);
+  await send({...heartbeat,agent_id:"android-B",sim_slots:[]});
+  assert.deepEqual((await status()).find(a=>a.agent_id==="android-A").sim_slots,slots);
+  assert.deepEqual((await status()).find(a=>a.agent_id==="android-B").sim_slots,[]);
+  assert.equal((await send({...heartbeat,device_secret:"wrong",sim_slots:[]})).status,401);
+  assert.deepEqual((await status()).find(a=>a.agent_id==="android-A").sim_slots,slots);
+  await send({...heartbeat,sim_slots:[...slots,slots[0],{id:"bad\n",label:"bad"},{id:"x",label:7}]});
+  assert.deepEqual((await status()).find(a=>a.agent_id==="android-A").sim_slots,slots);
+  await send({...heartbeat,sim_slots:[{id:"x".repeat(513),label:"SIM"}, {id:"x",label:"bad\n"}]});
+  assert.deepEqual((await status()).find(a=>a.agent_id==="android-A").sim_slots,[]);
+  await send({...heartbeat,sim_slots:Array.from({length:12},(_,i)=>({id:`sim-${i}`,label:"SIM"}))});
+  assert.equal((await status()).find(a=>a.agent_id==="android-A").sim_slots.length,8);
+  await send({...heartbeat,sim_slots:[]});
+  assert.deepEqual((await status()).find(a=>a.agent_id==="android-A").sim_slots,[]);
+  await send(heartbeat);
+  assert.equal((await status()).find(a=>a.agent_id==="android-A").sim_slots,undefined);
+});
+
+test("dial and SMS preserve selected SIM and reject changes to an existing intent", async () => {
+  for (const type of ["dial", "send_sms"]) {
+    const env = testEnvironment(); env.COMMANDS = new MemoryCommandNamespace();
+    await worker.fetch(post("/v1/devices/register", registration),env);
+    const auth={device_id:registration.device_id,device_secret:registration.device_secret};
+    const command={...auth,command_id:"c87f982a-1750-4f03-9a96-6553e454f522",type,
+      target_agent_id:"android-A",number:"10086",message:"synthetic",sim_account:androidSIM};
+    const enqueue = body => worker.fetch(post("/v2/commands/enqueue",body),env);
+    for (const invalid of [123, null, "bad\n", androidSIM + "\n", androidSIM.replaceAll("\n", "\r\n"), androidSIM.replace("UserHandle{0}", "bad"), "x".repeat(513)]) {
+      assert.equal((await enqueue({...command,sim_account:invalid})).status,400);
+    }
+    assert.equal((await enqueue(command)).status,202);
+    assert.equal((await enqueue(command)).status,202);
+    assert.equal((await enqueue({...command,sim_account:"account/1"})).status,409);
+    const pulled=await (await worker.fetch(post("/v2/commands/pull",{...auth,agent_id:"android-A"}),env)).json();
+    assert.equal(pulled.commands.length,1);
+    assert.equal(pulled.commands[0].sim_account,androidSIM);
+    const other=await (await worker.fetch(post("/v2/commands/pull",{...auth,agent_id:"android-B"}),env)).json();
+    assert.deepEqual(other.commands,[]);
+    const legacy={...command,command_id:"d87f982a-1750-4f03-9a96-6553e454f522"};
+    delete legacy.sim_account;
+    assert.equal((await enqueue(legacy)).status,202);
+  }
+});
+
+
+test("Android Telecom SIM IDs allow only structured LF separators and preserve identity", () => {
+  const invalid = [null, 1, "", "   ", "bad\n", androidSIM + "\n", androidSIM.replaceAll("\n", "\r\n"),
+    androidSIM.replace("opaque-account-2", ""), androidSIM.replace("UserHandle{0}", "user0"),
+    androidSIM.replace("com.android.phone/", "bad component/"), androidSIM.replace("opaque-account-2", "bad\tvalue"),
+    androidSIM.replace("opaque-account-2", "bad\u0000value"), "a".repeat(513), "é".repeat(257),
+    androidSIM.replace("opaque-account-2", "a".repeat(512))];
+  for (const id of invalid) {
+    assert.equal(validSIMAccountID(id), false);
+    assert.deepEqual(simSlots([{id,label:"SIM"}]), []);
+  }
+  for (const id of [androidSIM, androidSIM.replace("UserHandle{0}", "UserHandle{10}"),
+    "com.vendor.phone/.TelephonyService\nopaque-id\nUserHandle{0}", "opaque/2", "a".repeat(512)]) {
+    assert.equal(validSIMAccountID(id), true);
+    assert.equal(simSlots([{id,label:"SIM"}])[0].id, id);
+  }
+  assert.deepEqual(simSlots([{id:androidSIM,label:"bad\nlabel"}]), []);
+});
+
+
+test("SIM signal sanitizer preserves distinct and zero levels, rejects malformed samples without hiding SIMs", () => {
+  for (const level of [0, 1, 2, 3, 4]) {
+    const signal = {level, observed_at_ms: 1795150000000};
+    assert.deepEqual(simSlots([{id:androidSIM,label:"SIM 1",signal}])[0].signal, signal);
+  }
+  for (const signal of [null, {}, {level:5,observed_at_ms:1}, {level:-1,observed_at_ms:1},
+    {level:1.5,observed_at_ms:1}, {level:"4",observed_at_ms:1}, {level:1,observed_at_ms:0},
+    {level:1,observed_at_ms:Infinity}]) {
+    assert.deepEqual(simSlots([{id:androidSIM,label:"SIM 1",signal}]), [{id:androidSIM,label:"SIM 1"}]);
+  }
+});
+
+
+test("cloud module signal preserves observation time per Agent without renewing old samples", async () => {
+  const env = testEnvironment(); env.STATUS = new MemoryStatusNamespace();
+  await worker.fetch(post("/v1/devices/register", registration), env);
+  const auth = {device_id: registration.device_id, device_secret: registration.device_secret};
+  const heartbeat = {...auth, event:"agent_heartbeat", agent_id:"module-A", at_ok:true, cellular_state:"registered"};
+  const send = body => worker.fetch(post("/v1/events/heartbeat", body), env);
+  const status = async () => (await (await worker.fetch(post("/v1/devices/status", auth), env)).json()).agents;
+  const observed = Date.now() - 600_000;
+  const sample = {...heartbeat, signal_dbm:-73, signal_observed_at_ms:observed};
+  assert.equal((await send(sample)).status, 202);
+  await send(sample);
+  await send({...sample, agent_id:"module-B", signal_dbm:-105});
+  assert.equal((await status()).find(a=>a.agent_id==="module-A").signal_observed_at_ms, observed);
+  assert.equal((await status()).find(a=>a.agent_id==="module-B").signal_dbm, -105);
+  assert.equal((await send({...sample, device_secret:"wrong", signal_dbm:-60})).status,401);
+  assert.equal((await status()).find(a=>a.agent_id==="module-A").signal_dbm,-73);
+  for (const invalid of [0, -1, "123", 1.5, Date.now()+120_000]) {
+    await send({...sample, signal_observed_at_ms:invalid});
+    assert.equal((await status()).find(a=>a.agent_id==="module-A").signal_observed_at_ms, undefined);
+  }
+  await send({...heartbeat, signal_dbm:-75});
+  assert.equal((await status()).find(a=>a.agent_id==="module-A").signal_observed_at_ms, undefined);
+  await send({...sample, signal_dbm:99});
+  assert.equal((await status()).find(a=>a.agent_id==="module-A").signal_dbm, undefined);
+  await send(heartbeat);
+  assert.equal((await status()).find(a=>a.agent_id==="module-A").signal_observed_at_ms, undefined);
+});
+
+for (const mode of ["accepted", "missing", "rejected"]) {
+  test(`iPhone call notification has one owner when VoIP is ${mode}, including retries`, async () => {
+    const env = testEnvironment();
+    const device = { ...registration, ...(mode === "missing" ? { voip_token: "" } : {}) };
+    assert.equal((await worker.fetch(post("/v1/devices/register", device), env)).status, 200);
+    const captured = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (_url, options) => {
+      const payload = JSON.parse(options.body);
+      captured.push({ headers: options.headers, payload });
+      if (mode === "rejected" && options.headers["apns-topic"] === `${device.bundle_id}.voip`) {
+        return new Response(JSON.stringify({ reason: "BadDeviceToken" }), { status: 400 });
+      }
+      return new Response("", { status: 200 });
+    };
+    try {
+      const now = Date.now();
+      const call = {
+        event: "incoming_call", device_id: device.device_id, device_secret: device.device_secret,
+        agent_id: "android-test", call_id: "notification-owner", generation: 1,
+        call_uuid: "d9b59660-05bb-4ea8-9aeb-4505b35c93f9",
+        call_secret: "watch-call-secret-0123456789abcdef", number: "10010",
+        issued_at: new Date(now).toISOString(), expires_at: new Date(now + 45_000).toISOString(),
+      };
+      const first = await worker.fetch(post("/v1/events/call", call), env);
+      assert.equal(first.status, 202);
+      assert.equal((await first.json()).alert_pushed, mode !== "accepted");
+      const retry = await worker.fetch(post("/v1/events/call", call), env);
+      // The failed VoIP channel remains retryable; its delivered fallback must not repeat.
+      assert.equal(retry.status, mode === "rejected" ? 502 : 202);
+      const mirrors = captured.filter(x => x.payload.event === "incoming_call_mirror");
+      assert.equal(mirrors.length, mode === "accepted" ? 0 : 1);
+      assert.equal(captured.filter(x => x.headers["apns-topic"] === `${device.bundle_id}.watchkitapp.voip`).length, 1,
+        "Watch delivery is independent and never cancels iPhone fallback");
+    } finally { globalThis.fetch = originalFetch; }
+  });
+}
+
+test("duplicate SMS from alternate endpoints alerts once but distinct deliveries remain visible", async () => {
+  const env = testEnvironment();
+  await worker.fetch(post("/v1/devices/register", registration), env);
+  const captured = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    captured.push(JSON.parse(options.body));
+    return new Response("", { status: 200 });
+  };
+  try {
+    const message = { event: "incoming_sms", device_id: registration.device_id,
+      device_secret: registration.device_secret, agent_id: "same-phone", delivery_id: "same-sms",
+      sender: "10010", content: "fixture", timestamp: new Date().toISOString() };
+    for (const event of [message, message, { ...message, agent_id: "another-phone" },
+                         { ...message, delivery_id: "another-sms" }]) {
+      assert.equal((await worker.fetch(post("/v1/events/sms", event), env)).status, 202);
+    }
+    assert.equal(captured.length, 3);
+  } finally { globalThis.fetch = originalFetch; }
 });

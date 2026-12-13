@@ -85,6 +85,7 @@ type incomingPushEvent struct {
 }
 
 type incomingSMSPushEvent struct {
+	AgentID      string `json:"agent_id"`
 	Event        string `json:"event"`
 	DeviceID     string `json:"device_id"`
 	DeviceSecret string `json:"device_secret"`
@@ -128,6 +129,7 @@ type agentHeartbeatSnapshot struct {
 	CellularRecovery     string
 	ECMCarrier           string
 	SignalDBM            *int
+	SignalObservedAtMS   int64
 }
 
 type agentHeartbeatEvent struct {
@@ -149,6 +151,7 @@ type agentHeartbeatEvent struct {
 	CellularRecovery      string                 `json:"cellular_recovery,omitempty"`
 	ECMCarrier            string                 `json:"ecm_carrier,omitempty"`
 	SignalDBM             *int                   `json:"signal_dbm,omitempty"`
+	SignalObservedAtMS    int64                  `json:"signal_observed_at_ms,omitempty"`
 }
 
 type pushManager struct {
@@ -359,6 +362,14 @@ func validatePushRegistration(registration pushRegistration) error {
 }
 
 func (p *pushManager) store(registration pushRegistration) error {
+	p.mu.Lock()
+	pairedAgentID := p.config.AndroidAgentID
+	p.mu.Unlock()
+	if registration.AndroidAgentID == "" {
+		// Automatic iOS registration omits Android's pairing-time identity.
+		// Preserve that proof; an explicit new identity still replaces it.
+		registration.AndroidAgentID = pairedAgentID
+	}
 	registration.DeviceID = strings.TrimSpace(registration.DeviceID)
 	registration.BundleID = strings.TrimSpace(registration.BundleID)
 	registration.RelayURL = strings.TrimRight(strings.TrimSpace(registration.RelayURL), "/")
@@ -630,7 +641,8 @@ func (p *pushManager) sendSMS(message smsMessage) (bool, error) {
 	p.mu.Unlock()
 
 	payload := incomingSMSPushEvent{
-		Event: "incoming_sms", DeviceID: registration.DeviceID,
+		AgentID: registration.AndroidAgentID,
+		Event:   "incoming_sms", DeviceID: registration.DeviceID,
 		DeviceSecret: registration.DeviceSecret, DeliveryID: message.DeliveryID,
 		Sender: message.Sender, Content: message.Content, Code: message.Code,
 		Timestamp: message.Timestamp.UTC().Format(time.RFC3339Nano),
@@ -753,7 +765,7 @@ func (p *pushManager) sendHeartbeatRequired(snapshot agentHeartbeatSnapshot, req
 		ATOK: snapshot.ATOK, CellularState: snapshot.CellularState,
 		CellularRegistration: snapshot.CellularRegistration,
 		CellularRecovery:     snapshot.CellularRecovery, ECMCarrier: snapshot.ECMCarrier,
-		SignalDBM: snapshot.SignalDBM,
+		SignalDBM: snapshot.SignalDBM, SignalObservedAtMS: snapshot.SignalObservedAtMS,
 	})
 }
 
@@ -955,6 +967,7 @@ func (a *agent) pushHeartbeat(response http.ResponseWriter, request *http.Reques
 	snapshot := agentHeartbeatSnapshot{
 		CellularState: a.modem.CellularState, CellularRegistration: a.modem.RegistrationText,
 		CellularRecovery: a.modem.RecoveryState, SignalDBM: a.modem.SignalDBM,
+		SignalObservedAtMS: a.modem.SignalObservedAtMS,
 	}
 	a.mu.RUnlock()
 	snapshot.Battery = a.android.batterySnapshot(time.Now())

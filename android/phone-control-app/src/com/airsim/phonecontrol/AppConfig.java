@@ -40,6 +40,33 @@ public final class AppConfig {
 		return AVFNetworkPolicy.installerEndpointForAgent(endpoint(context));
 	}
 
+    public static String callAudioVolumeSelection(Context context) {
+        var prefs = preferences(context);
+        String value = prefs.getString("call_audio_volume", "auto");
+        String normalized = LocalOutputMuteController.normalizeSelection(value);
+        if (!normalized.equals(value)) prefs.edit().putString("call_audio_volume", normalized).apply();
+        return normalized;
+    }
+
+    public static void setCallAudioVolumeSelection(Context context, String value) {
+        preferences(context).edit().putString("call_audio_volume",
+                LocalOutputMuteController.normalizeSelection(value)).apply();
+    }
+
+    static String callAudioVolumePolicy(Context context) {
+        return LocalOutputMuteController.remotePolicy(callAudioVolumeSelection(context),
+                android.os.Build.MANUFACTURER, android.os.Build.MODEL);
+    }
+
+    static boolean virtualHandsfree(Context context) {
+        return android.os.Build.VERSION.SDK_INT >= 33 && RuntimeMode.isStandalone(context)
+                && preferences(context).getBoolean("virtual_handsfree", false);
+    }
+
+    static void virtualHandsfree(Context context, boolean enabled) {
+        preferences(context).edit().putBoolean("virtual_handsfree", enabled).apply();
+    }
+
     public static String mode(Context context) {
         return preferences(context).getString("mode", MODE_REMOTE_SILENT);
     }

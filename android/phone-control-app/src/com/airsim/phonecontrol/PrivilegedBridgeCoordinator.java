@@ -9,13 +9,22 @@ final class PrivilegedBridgeCoordinator {
         default String setLocalOutputMuted(boolean muted, String transport) throws Exception {
             return setLocalOutputMuted(muted);
         }
+        default String setLocalOutputMuted(boolean muted, String transport, String policy) throws Exception {
+            if (!"minimum_nonzero_volume".equals(policy))
+                throw new java.io.IOException("privileged service needs audio policy update");
+            return setLocalOutputMuted(muted, transport);
+        }
         default String audioSnapshot() throws Exception { throw new java.io.IOException("snapshot unsupported"); }
+        default void renewIsolationLease() throws Exception {
+            throw new java.io.IOException("请更新权限服务后再启用实验性本机隔离");
+        }
     }
 
     private Transport transport;
     private volatile long connectionGeneration;
 
     long connectionGeneration() { return connectionGeneration; }
+    private String outputPolicy = "minimum_nonzero_volume";
     private boolean desiredMuted;
     private boolean hasMuteIntent;
     private String desiredTransport = PrivilegedBridgeProtocol.TRANSPORT_VOWLAN;
@@ -25,9 +34,17 @@ final class PrivilegedBridgeCoordinator {
     synchronized void connect(Transport value) throws Exception {
         connectionGeneration++;
         transport = value;
-        lastBridgeStatus = value.startBridge();
+        startBridge();
+    }
+
+    /** A live permission channel survives a PCM startup failure and can retry in place. */
+    synchronized String startBridge() throws Exception {
+        if (transport == null) throw new java.io.IOException("privileged transport disconnected");
+        lastBridgeStatus = "starting";
+        lastBridgeStatus = transport.startBridge();
         lastResult = lastBridgeStatus;
-        if (hasMuteIntent) lastResult = value.setLocalOutputMuted(desiredMuted, desiredTransport);
+        if (hasMuteIntent) lastResult = transport.setLocalOutputMuted(desiredMuted, desiredTransport, outputPolicy);
+        return lastBridgeStatus;
     }
 
     synchronized void disconnect() {
@@ -48,8 +65,16 @@ final class PrivilegedBridgeCoordinator {
                 ? PrivilegedBridgeProtocol.TRANSPORT_VOBLE
                 : PrivilegedBridgeProtocol.TRANSPORT_VOWLAN;
         if (transport != null && hasMuteIntent) {
-            lastResult = transport.setLocalOutputMuted(muted, desiredTransport);
+            lastResult = transport.setLocalOutputMuted(muted, desiredTransport, outputPolicy);
         }
+    }
+
+    synchronized void setOutputPolicy(String policy) throws Exception {
+        if (!"output_only".equals(policy) && !"isolate_local".equals(policy) && !"preserve_volume".equals(policy) && !"minimum_nonzero_volume".equals(policy))
+            throw new java.io.IOException("unsupported audio volume policy");
+        outputPolicy = policy;
+        if (transport != null && hasMuteIntent)
+            lastResult = transport.setLocalOutputMuted(desiredMuted, desiredTransport, outputPolicy);
     }
 
     synchronized boolean desiredMuted() {
@@ -58,21 +83,21 @@ final class PrivilegedBridgeCoordinator {
 
     AudioWatchdogSnapshot audioSnapshot() throws Exception {
         Transport current;
-        synchronized (this) { current = transport; }
+        boolean renew;
+        synchronized (this) {
+            current = transport;
+            renew = desiredMuted && hasMuteIntent && ("isolate_local".equals(outputPolicy) || "output_only".equals(outputPolicy));
+        }
         if (current == null) throw new java.io.IOException("privileged transport disconnected");
+        if (renew) current.renewIsolationLease();
         // A slow OEM AudioManager query must not hold the mute/restore coordinator lock.
         return AudioWatchdogSnapshot.parse(current.audioSnapshot());
     }
 
-    void reassertLocalOutputMuted() throws Exception {
-        Transport current;
-        synchronized (this) {
-            if (!desiredMuted || !hasMuteIntent) throw new java.io.IOException("obsolete mute intent");
-            current = transport;
-        }
-        if (current == null) throw new java.io.IOException("privileged transport disconnected");
-        String result = current.setLocalOutputMuted(true, desiredTransport);
-        synchronized (this) { if (current == transport && desiredMuted) lastResult = result; }
+    synchronized void reassertLocalOutputMuted() throws Exception {
+        if (!desiredMuted || !hasMuteIntent) throw new java.io.IOException("obsolete mute intent");
+        if (transport == null) throw new java.io.IOException("privileged transport disconnected");
+        lastResult = transport.setLocalOutputMuted(true, desiredTransport, outputPolicy);
     }
 
     synchronized String lastResult() {
@@ -81,7 +106,11 @@ final class PrivilegedBridgeCoordinator {
 
     synchronized String refreshStatus() throws Exception {
         if (transport != null) {
-            lastBridgeStatus = transport.status();
+            try { lastBridgeStatus = transport.status(); }
+            catch (Exception error) {
+                lastBridgeStatus = "unavailable";
+                throw error;
+            }
             lastResult = lastBridgeStatus;
         }
         return lastResult;

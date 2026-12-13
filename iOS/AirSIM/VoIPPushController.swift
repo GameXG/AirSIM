@@ -25,6 +25,7 @@ enum VoIPPushPayloadError: LocalizedError {
 
 struct IncomingVoIPCall: Equatable, Sendable {
     let agentID: String?
+    let slotIndex: Int?
     let callID: String
     let uuid: UUID
     let generation: UInt64
@@ -57,6 +58,7 @@ struct IncomingVoIPCall: Equatable, Sendable {
 
         callID = rawCallID
         agentID = userInfo["agent_id"] as? String
+        slotIndex = (userInfo["slot_index"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
         self.uuid = uuid
         generation = Self.positiveUInt64(from: userInfo["generation"]) ?? 1
         number = Self.nonEmpty(userInfo["number"] as? String)
@@ -104,6 +106,7 @@ struct IncomingVoIPCall: Equatable, Sendable {
         }
         callID = outgoingCallID
         self.agentID = agentID
+        self.slotIndex = nil
         self.uuid = uuid
         self.generation = max(1, generation)
         self.number = number
@@ -125,6 +128,7 @@ struct IncomingVoIPCall: Equatable, Sendable {
     ) {
         callID = bluetoothCallID
         self.agentID = agentID
+        self.slotIndex = nil
         self.uuid = uuid
         self.generation = max(1, generation)
         self.number = number
@@ -268,10 +272,18 @@ enum RelayHealthValidation {
         let ok: Bool
         let service: String
         let version: String
+        let capabilities: CapabilityFlags?
     }
 
     static func accepts(statusCode: Int, data: Data) -> Bool {
         version(statusCode: statusCode, data: data) != nil
+    }
+
+    /// The Relay forwards end-to-end encrypted SMS (`capabilities.e2e_sms: 1`, issue #24).
+    static func supportsE2ESMS(statusCode: Int, data: Data) -> Bool {
+        guard version(statusCode: statusCode, data: data) != nil,
+              let payload = try? JSONDecoder().decode(Payload.self, from: data) else { return false }
+        return payload.capabilities?.e2eSMS == true
     }
 
     static func version(statusCode: Int, data: Data) -> String? {
@@ -369,6 +381,7 @@ enum CloudSelfTestStepID: String, CaseIterable, Sendable {
     case agentDirectory
     case agentHeartbeat
     case commandRouting
+    case simRoster
 }
 
 enum CloudSelfTestStepState: Equatable, Sendable {
@@ -408,9 +421,23 @@ struct CloudSelfTestReport: Equatable, Sendable {
             CloudSelfTestStep(id: .agentDirectory, title: "Agent 记录", state: .pending, detail: "查询 Relay 已登记的 Android Agent"),
             CloudSelfTestStep(id: .agentHeartbeat, title: "Agent 心跳", state: .pending, detail: "检查最近 150 秒心跳"),
             CloudSelfTestStep(id: .commandRouting, title: "命令路由", state: .pending, detail: "检查 Agent 是否支持定向接听/挂断"),
+            CloudSelfTestStep(id: .simRoster, title: "云端 SIM 确认", state: .pending, detail: "检查目标 Agent 的 SIM 列表与所选卡"),
         ],
         completedAt: nil
     )
+
+    mutating func checkSIMRoster(_ slots: [AndroidSIMSlot]?, selectedID: String?) {
+        guard let slots, !slots.isEmpty else {
+            fail(.simRoster, detail: "云端未确认 SIM 列表；请更新安卓与 Relay，并在安卓发送心跳后重试。Agent 在线不代表所选 SIM 可用。")
+            return
+        }
+        let selection = SIMAccountSelection.resolve(savedID: selectedID, slots: slots)
+        if selection == .requiresSelection {
+            fail(.simRoster, detail: "已取得最新云端卡槽，但之前选择的通话卡不在列表中或标识重复；请在拨号页重新选择通话卡。不会自动改用其他卡。")
+            return
+        }
+        update(.simRoster, state: .passed, detail: "云端已确认 \(slots.count) 张 SIM；\(selectedID == nil ? "未保存指定卡，使用列表默认卡" : "所选卡匹配")。此项不代表真实拨号或短信已成功。")
+    }
 
     var allPassed: Bool {
         completedAt != nil && steps.allSatisfy { $0.state == .passed }
@@ -556,6 +583,25 @@ enum PushDeviceIdentity {
             bytes[12], bytes[13], bytes[14], bytes[15]
         ))
         return uuid.uuidString.lowercased()
+    }
+}
+
+/// Prefer a verified local route, without delaying an answer that already has
+/// authenticated cloud media. Discovery may still run in the background.
+@MainActor
+enum IncomingAnswerRouteResolver {
+    static func localRoute<Route>(
+        mode: AirSIMConnectionMode,
+        cloudMediaAvailable: Bool,
+        cloudMediaEnabled: Bool,
+        readyLocal: () async -> Route?,
+        waitLocal: () async -> Route?
+    ) async -> Route? {
+        guard !Task.isCancelled, mode != .cloud, mode != .bluetooth else { return nil }
+        if let route = await readyLocal() { return route }
+        guard !Task.isCancelled else { return nil }
+        if mode == .automatic, cloudMediaEnabled, cloudMediaAvailable { return nil }
+        return await waitLocal()
     }
 }
 
@@ -844,12 +890,19 @@ enum RemoteSMSPushError: LocalizedError {
     case unsupportedEvent
     case incomplete
     case invalidTimestamp
+    case undecryptable
+    case locked
+    /// A plaintext push naming an agent whose SMS arrive encrypted (issue #24).
+    case unencryptedFromEncryptedAgent
 
     var errorDescription: String? {
         switch self {
         case .unsupportedEvent: return "不是有效的新短信推送"
         case .incomplete: return "短信推送缺少必要字段"
         case .invalidTimestamp: return "短信推送时间无效"
+        case .undecryptable: return "加密短信无法解密"
+        case .locked: return "解锁前无法读取短信密钥"
+        case .unencryptedFromEncryptedAgent: return "已忽略未加密的短信推送"
         }
     }
 }
@@ -864,13 +917,22 @@ struct IncomingRemoteSMS: Equatable, Sendable {
     let contentTruncated: Bool
     let simSlot: String?
 
-    init(userInfo: [AnyHashable: Any]) throws {
-        guard userInfo["event"] as? String == "incoming_sms" else {
-            throw RemoteSMSPushError.unsupportedEvent
+    /// End-to-end encrypted pushes (issue #24) are opened with the agent's stored key; a plaintext
+    /// push from an agent that has a key is refused, since only a forger sends one.
+    init(userInfo: [AnyHashable: Any], keyStore: any E2EKeyStoring = KeychainE2EKeyStore.shared) throws {
+        let decrypted: E2ESMS.Plaintext?
+        switch E2ESMSPush.open(userInfo, store: keyStore) {
+        case .notSMS: throw RemoteSMSPushError.unsupportedEvent
+        case .plaintext: decrypted = nil
+        case .decrypted(let sms): decrypted = sms
+        case .locked: throw RemoteSMSPushError.locked
+        case .undecryptable: throw RemoteSMSPushError.undecryptable
+        case .unencryptedFromEncryptedAgent: throw RemoteSMSPushError.unencryptedFromEncryptedAgent
         }
         guard let deliveryID = Self.nonEmpty(userInfo["delivery_id"] as? String),
-              let sender = Self.nonEmpty(userInfo["sender"] as? String),
-              let content = Self.nonEmpty(userInfo["content"] as? String) else {
+              let sender = decrypted.map({ E2ESMSPush.displaySender($0.sender) })
+                ?? Self.nonEmpty(userInfo["sender"] as? String),
+              let content = Self.nonEmpty(decrypted?.content ?? (userInfo["content"] as? String)) else {
             throw RemoteSMSPushError.incomplete
         }
         guard let rawTimestamp = userInfo["timestamp"] as? String,
@@ -881,10 +943,16 @@ struct IncomingRemoteSMS: Equatable, Sendable {
         agentID = Self.nonEmpty(userInfo["agent_id"] as? String)
         self.sender = sender
         self.content = content
-        code = Self.nonEmpty(userInfo["code"] as? String)
+        // Only plaintext pushes carry an extracted code.
+        code = decrypted == nil ? Self.nonEmpty(userInfo["code"] as? String) : nil
         self.timestamp = timestamp
-        contentTruncated = userInfo["content_truncated"] as? Bool ?? false
-        simSlot = Self.nonEmpty(userInfo["sim_slot"] as? String)
+        contentTruncated = decrypted?.truncated ?? (userInfo["content_truncated"] as? Bool ?? false)
+        // A decrypted SMS takes its SIM slot only from the sealed text: the Relay could add a clear one.
+        if let decrypted {
+            simSlot = E2ESMSPush.simSlot(decrypted.simSlot)
+        } else {
+            simSlot = Self.nonEmpty(userInfo["sim_slot"] as? String)
+        }
     }
 
     private static func parseTimestamp(_ value: String) -> Date? {
@@ -953,23 +1021,16 @@ final class VoIPPushController: NSObject {
     private var observedActivityIDs = Set<String>()
 
     func start() {
-        guard CloudSignalingPreference.isEnabled() else { return }
-        startActivityKitRegistration()
-        if let registry {
-            // 重新赋值会让系统在授权或网络状态变化后再次核对现有凭据。
-            registry.desiredPushTypes = [.voIP]
-#if DEBUG
-            print("[AirSIM PushKit] 已刷新 VoIP token 注册")
-#endif
-            return
+        // Keep the receiving delegate alive across preference changes. A push
+        // already queued by APNs may still arrive after cloud signaling is off.
+        if registry == nil {
+            let registry = PKPushRegistry(queue: .main)
+            registry.delegate = self
+            self.registry = registry
         }
-        let registry = PKPushRegistry(queue: .main)
-        registry.delegate = self
-        registry.desiredPushTypes = [.voIP]
-        self.registry = registry
-#if DEBUG
-        print("[AirSIM PushKit] 已创建 VoIP token 注册")
-#endif
+        let enabled = CloudSignalingPreference.isEnabled()
+        registry?.desiredPushTypes = enabled ? [.voIP] : []
+        if enabled { startActivityKitRegistration() }
     }
 
     func setSignalingEnabled(_ enabled: Bool) {
@@ -985,8 +1046,6 @@ final class VoIPPushController: NSObject {
         } else {
             pendingRegistrationAPIs.removeAll()
             registry?.desiredPushTypes = []
-            registry?.delegate = nil
-            registry = nil
             activityKitRegistrationTasks.forEach { $0.cancel() }
             activityKitRegistrationTasks.removeAll()
             activityKitRegistrationStarted = false
@@ -1131,6 +1190,7 @@ final class VoIPPushController: NSObject {
     }
 
     func updateRelayURL(_ value: String) {
+        let previous = configuredRelayURL()
         let normalized = RelayConfiguration.effectiveURL(
             stored: value,
             buildSetting: nil,
@@ -1141,6 +1201,8 @@ final class VoIPPushController: NSObject {
         } else {
             UserDefaults.standard.set(normalized, forKey: Keys.relayURL)
         }
+        // E2E SMS keys belong to the Relay they were negotiated through (issue #24).
+        E2EPairingPolicy.relayChanged(from: previous, to: configuredRelayURL(), store: KeychainE2EKeyStore.shared)
         resetRegistrationBackoff()
         Task { await syncRegistration() }
     }
@@ -1300,6 +1362,8 @@ final class VoIPPushController: NSObject {
 
     /// 只验证控制面，不发起电话或短信：本机凭据 → Relay 身份 → 注册鉴权 → Agent 心跳。
     func runCloudSelfTest(
+        selectedSIM: @MainActor (String) -> String? = { _ in nil },
+        onStatus: @MainActor (CloudAgentStatus) -> Void = { _ in },
         onUpdate: @MainActor @escaping (CloudSelfTestReport) -> Void = { _ in }
     ) async -> CloudSelfTestReport {
         var report = CloudSelfTestReport.initial
@@ -1383,6 +1447,8 @@ final class VoIPPushController: NSObject {
             onUpdate(report)
             return report
         }
+        guard !Task.isCancelled else { return report }
+        onStatus(status)
         guard !status.agents.isEmpty else {
             report.fail(.agentDirectory,
                 detail: "Relay 没有 Android Agent 记录：Android 未完成云端注册或从未发送心跳")
@@ -1419,10 +1485,16 @@ final class VoIPPushController: NSObject {
 
         report.update(.commandRouting, state: .running, detail: "检查 Agent 的 command_routing_version")
         onUpdate(report)
-        let activeID = status.activeAgentID
-        let active = status.agents.first { $0.agentID == activeID } ?? status.agents.first
+        let activeID = AndroidAgentBindingPreference.selected() ?? status.activeAgentID
+        let active = activeID.flatMap { id in status.agents.first { $0.agentID == id } }
+            ?? (activeID == nil ? status.agents.first : nil)
         guard let active else {
             report.fail(.commandRouting, detail: "找不到 active Agent 记录")
+            onUpdate(report)
+            return report
+        }
+        guard active.cloudOnline else {
+            report.fail(.commandRouting, detail: "目标 Agent 心跳已过期，不能用其他在线设备代替")
             onUpdate(report)
             return report
         }
@@ -1434,6 +1506,7 @@ final class VoIPPushController: NSObject {
         }
         report.update(.commandRouting, state: .passed,
             detail: "Agent \(active.deviceName ?? active.agentID) 支持 command_routing=v\(routing)")
+        report.checkSIMRoster(active.simSlots, selectedID: selectedSIM(active.agentID))
         report.completedAt = Date()
         onUpdate(report)
         return report
@@ -1504,6 +1577,7 @@ final class VoIPPushController: NSObject {
         number: String,
         target: CloudCommandTarget,
         operationID: UUID = UUID(),
+        simAccount: String? = nil,
         mediaTransport: CloudMediaTransport? = nil,
         timeout: TimeInterval = 6
     ) async throws -> IncomingVoIPCall {
@@ -1515,6 +1589,7 @@ final class VoIPPushController: NSObject {
             type: "dial",
             number: number,
             message: nil,
+            simAccount: simAccount,
             mediaTransport: mediaTransport
         )
         guard enqueue.accepted, let call = enqueue.call, call.agentID == target.agentID,
@@ -1694,6 +1769,30 @@ final class VoIPPushController: NSObject {
         throw lastError ?? CloudAgentStatusError.invalidResponse
     }
 
+    /// Whether the Relay that a pairing registers with forwards encrypted SMS. `/healthz` needs no
+    /// registration, so this works before the first cloud pairing. A "no" makes Android drop an
+    /// existing key, so dropped connections and 5xx are retried like the self-test's health probe;
+    /// any other answer is final.
+    nonisolated static func relaySupportsE2ESMS(
+        relayURL: String,
+        send: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = {
+            try await RelayEgressGate.shared.send($0)
+        }
+    ) async -> Bool {
+        guard let url = RelayEndpoint.url(base: relayURL, path: "healthz") else { return false }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 6
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        for attempt in 1...3 {
+            if attempt > 1 { try? await Task.sleep(for: .milliseconds(300 * (attempt - 1))) }
+            guard let (data, response) = try? await send(request),
+                  let http = response as? HTTPURLResponse, http.statusCode < 500 else { continue }
+            return RelayHealthValidation.supportsE2ESMS(statusCode: http.statusCode, data: data)
+        }
+        return false
+    }
+
     private static let selfTestSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 8
@@ -1780,15 +1879,22 @@ final class VoIPPushController: NSObject {
         )
     }
 
+    /// `offerE2E` tells the pairing client it may put an E2E SMS key into the claim (issue #24).
     func performAndroidPairing<T>(
         localOnly: Bool,
-        operation: (AgentPushRegistration) async throws -> T
+        operation: (AgentPushRegistration, _ offerE2E: Bool) async throws -> T
     ) async throws -> T {
         try await pairingGate.withPairing {
             guard let registration = self.pairingRegistration(localOnly: localOnly) else {
                 throw SamsungPairingClientError.registrationUnavailable
             }
-            return try await operation(registration)
+            var offerE2E = false
+            if !localOnly {
+                let relaySupports = await Self.relaySupportsE2ESMS(relayURL: registration.relayURL)
+                offerE2E = E2EPairingPolicy.offer(localOnly: localOnly, relaySupports: relaySupports,
+                                                  keychainReady: relaySupports && KeychainE2EKeyStore.shared.canStore())
+            }
+            return try await operation(registration, offerE2E)
         }
     }
 
@@ -1878,7 +1984,7 @@ final class VoIPPushController: NSObject {
     }
 }
 
-extension VoIPPushController: PKPushRegistryDelegate {
+extension VoIPPushController: @preconcurrency PKPushRegistryDelegate {
     nonisolated func pushRegistry(
         _ registry: PKPushRegistry,
         didUpdate pushCredentials: PKPushCredentials,
@@ -1909,45 +2015,24 @@ extension VoIPPushController: PKPushRegistryDelegate {
         }
     }
 
-    nonisolated func pushRegistry(
+    func pushRegistry(
         _ registry: PKPushRegistry,
         didReceiveIncomingPushWith payload: PKPushPayload,
         for type: PKPushType,
         completion: @escaping () -> Void
     ) {
-        guard type == .voIP else {
-            completion()
-            return
-        }
-        let userInfo = payload.dictionaryPayload
-        Task { @MainActor in
-            PushDiagnostics.record("收到 PushKit 来电", fields: [
-                "app_state": String(UIApplication.shared.applicationState.rawValue)])
-            do {
-                let call = try IncomingVoIPCall(userInfo: userInfo)
-                CallKitController.shared.reportRequiredVoIPPush(call) { error in
-                    PushDiagnostics.record("PushKit 系统来电上报完成", error: error)
-                    completion()
-                }
-                guard CallKitController.shared.currentSystemCallUUID == call.uuid else { return }
-                WatchCallCoordinator.shared.publishIncoming(call)
-                if call.callerName == nil, let number = call.number {
-                    Task {
-                        let resolvedName = await Task.detached(priority: .userInitiated) {
-                            try? ContactFetcher().displayName(for: number)
-                        }.value
-                        if let resolvedName, resolvedName != number {
-                            WatchCallCoordinator.shared.publishIncoming(call, callerName: resolvedName)
-                        }
-                    }
-                }
-            } catch {
-                PushDiagnostics.record("PushKit 来电解析失败", error: error)
-#if DEBUG
-                print("[AirSIM PushKit] 丢弃无效来电推送：\(error.localizedDescription)")
-#endif
-                completion()
-            }
-        }
+        guard type == .voIP else { completion(); return }
+        // PKPushRegistry is created with queue: .main. Do not defer the required
+        // report to a Task: cold launch must report within this delegate callback.
+        let controller = CallKitController.shared
+        let call = controller.receiveVoIPPush(payload.dictionaryPayload, completion: completion)
+        PushDiagnostics.record("收到 PushKit 来电", fields: [
+            "app_state": String(UIApplication.shared.applicationState.rawValue)])
+        guard let call, controller.currentSystemCallUUID == call.uuid else { return }
+        WatchCallCoordinator.shared.publishIncoming(call)
+        PushDiagnostics.record("已提交 Watch 来电镜像", fields: [
+            "call_uuid": call.uuid.uuidString, "phone_report_state": controller.incomingSystemReportState])
+        // CallKitController resolves names after its mandatory system report and
+        // enriches both iPhone and Watch using the same still-current identity.
     }
 }

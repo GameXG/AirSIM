@@ -36,6 +36,51 @@ final class StandaloneAgentGateway {
     private final StandaloneLongPoll agentEvents = new StandaloneLongPoll();
     private volatile long simRevision;
     private final Map<String, String> commandResults = new LinkedHashMap<>();
+    private final Map<String, AnswerAttempt> answerAttempts = new LinkedHashMap<>();
+    /** Whether the privileged audio bridge accepts connections; replaced in tests. */
+    private java.util.function.BooleanSupplier audioBridgeReady =
+            () -> probeWithRetries(StandaloneAgentGateway::probeAudioBridge, 3, 300);
+
+    /**
+     * The iPhone treats a refusal as final, and the bridge listener restarts with a
+     * 250 ms backoff: one failed probe is not a dead bridge. A ready bridge returns on
+     * the first probe; a dead one costs two short waits.
+     */
+    static boolean probeWithRetries(java.util.function.BooleanSupplier probe, int attempts, long gapMillis) {
+        for (int attempt = 1; attempt <= attempts; attempt++) {
+            if (probe.getAsBoolean()) return true;
+            if (attempt == attempts) break;
+            try {
+                Thread.sleep(gapMillis);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A cloud answer must not pick up a carrier call that cannot carry voice: the caller
+     * would hear silence. Same 500 ms TCP probe as the VoWLAN gateway; never sends PCM.
+     */
+    static boolean probeAudioBridge() {
+        try (java.net.Socket socket = new java.net.Socket()) {
+            socket.connect(new java.net.InetSocketAddress("127.0.0.1", 7580), 500);
+            return true;
+        } catch (Exception error) {
+            BridgeLog.debug("audio_bridge_probe_failed error=" + error.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private static final class AnswerAttempt {
+        final String identity;
+        Instant expiresAt;
+        String result;
+        boolean confirmed;
+        AnswerAttempt(String identity) { this.identity = identity; }
+    }
     private JSONObject activeCall;
     private final JSONArray callHistory = new JSONArray();
 
@@ -119,9 +164,11 @@ final class StandaloneAgentGateway {
 
     void sendSMSEvent(String json) throws Exception {
         JSONObject event = new JSONObject(json);
-        NotificationForwarder.handle(context, event);
-        com.airsim.phonecontrol.voble.VoBLEGatewayService.publishSMS(context, event);
-        if (smsStore.add(event, store.configured() && store.cloudEnabled())) {
+        var ingestion = smsStore.ingest(event, store.configured() && store.cloudEnabled(), System.currentTimeMillis());
+        JSONObject message = ingestion.message().put("event", "incoming_sms");
+        if (ingestion.firstDelivery()) NotificationForwarder.handle(context, message);
+        if (ingestion.changed()) {
+            com.airsim.phonecontrol.voble.VoBLEGatewayService.publishSMS(context, message);
             agentEvents.advance();
             if (store.configured() && store.cloudEnabled()) StandaloneAgentService.start(context);
         }
@@ -240,6 +287,10 @@ final class StandaloneAgentGateway {
         if (!stillCurrent.getAsBoolean()) return new JSONObject().put("command_id",commandID)
                 .put("status","failed").put("error","command_configuration_changed");
         String commandKey = commandID.trim().toLowerCase(Locale.ROOT);
+        if ("call_control".equals(command.optString("type")) && "answer".equals(command.optString("action"))) {
+            return executeCloudAnswer(command, commandKey, stillCurrent);
+        }
+        if (answerAttempts.containsKey(commandKey)) return answerFailure(commandID, "command_identity_mismatch");
         if (!commandKey.isEmpty()) {
             synchronized (commandsLock) {
                 String cached = commandResults.get(commandKey);
@@ -313,6 +364,105 @@ final class StandaloneAgentGateway {
         }
     }
 
+    /** Legacy wire `answer` means media preparation for an owned outgoing call. */
+    private JSONObject executeCloudAnswer(JSONObject command, String key,
+                                         java.util.function.BooleanSupplier stillCurrent) throws Exception {
+        String id = command.optString("command_id", "");
+        if (!id.matches("[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,36}")) return answerFailure(id, "invalid_command_id");
+        if (commandResults.containsKey(key)) return answerFailure(id, "command_identity_mismatch");
+        JSONObject call = command.optJSONObject("call");
+        if (call == null) return answerFailure(id, "call_mismatch");
+        String identity = new JSONArray().put(call.optString("call_id"))
+                .put(call.optString("call_uuid").toLowerCase(Locale.ROOT))
+                .put(call.optLong("generation", -1)).toString();
+        AnswerAttempt attempt = answerAttempts.get(key);
+        if (attempt != null && !attempt.identity.equals(identity)) return answerFailure(id, "command_identity_mismatch");
+        if (attempt == null) {
+            attempt = new AnswerAttempt(identity);
+            answerAttempts.put(key, attempt);
+            while (answerAttempts.size() > 128) answerAttempts.remove(answerAttempts.keySet().iterator().next());
+        }
+        // HTTP and media retries share an intent. Omitting/changing expires_at on
+        // the media frame cannot extend an expiry already supplied by Relay.
+        String expires = command.optString("expires_at", "");
+        if (!expires.isEmpty()) {
+            try {
+                Instant supplied = Instant.parse(expires);
+                if (attempt.expiresAt == null || supplied.isBefore(attempt.expiresAt)) attempt.expiresAt = supplied;
+            } catch (Exception invalid) { return answerFailure(id, "invalid_command_expiry"); }
+        }
+        // Expiry limits first execution, not restoration of an already confirmed
+        // media session (iOS reuses the answer ID for the lifetime of a call).
+        // Such replays still resolve the exact live call below and invoke no answer.
+        if (!attempt.confirmed && attempt.expiresAt != null && !Instant.now().isBefore(attempt.expiresAt))
+            return answerFailure(id, "command_expired");
+        if (!stillCurrent.getAsBoolean()) return answerFailure(id, "command_configuration_changed");
+        var target = StandaloneCloudMediaManager.get(context).cloudAnswerTarget(call);
+        if (target == null) return answerFailure(id, "call_mismatch");
+        if (target.waitingForTelecom()) return answerFailure(id, "call_not_ready");
+        int state = target.state();
+        if (state < 0 || state == android.telecom.Call.STATE_DISCONNECTING
+                || state == android.telecom.Call.STATE_DISCONNECTED) return answerFailure(id, "call_ended");
+        if (target.outgoing()) {
+            if (state != android.telecom.Call.STATE_DIALING && state != android.telecom.Call.STATE_CONNECTING
+                    && state != android.telecom.Call.STATE_SELECT_PHONE_ACCOUNT
+                    && state != android.telecom.Call.STATE_ACTIVE && state != android.telecom.Call.STATE_HOLDING)
+                return answerFailure(id, "call_not_ready");
+            // ACK only grants the existing state-gated PCM loop permission to
+            // prepare. It neither invokes Telecom.answer nor declares ACTIVE.
+            attempt.confirmed = true;
+            return new JSONObject().put("command_id", id).put("status", "completed")
+                    .put("result", new JSONObject().put("media_prepared", true).put("android_confirmed", true));
+        }
+        // A timed-out incoming answer can later be confirmed without invoking it
+        // again. Never blindly retry a Telecom side effect with an unknown result.
+        if (state == android.telecom.Call.STATE_ACTIVE || state == android.telecom.Call.STATE_HOLDING) {
+            attempt.confirmed = true;
+            attempt.result = new JSONObject().put("command_id", id).put("status", "completed")
+                    .put("result", new JSONObject().put("answered", true).put("android_confirmed", true)).toString();
+            return new JSONObject(attempt.result);
+        }
+        if (attempt.confirmed) return answerFailure(id, "call_not_ready");
+        if (attempt.result != null) return new JSONObject(attempt.result);
+        if (state != android.telecom.Call.STATE_RINGING) return answerFailure(id, "call_not_ready");
+        // Refuse before reserving the attempt: the same queued answer may succeed once
+        // the bridge is back, and the call keeps ringing instead of connecting silently.
+        if (!audioBridgeReady.getAsBoolean()) return answerFailure(id, "audio_bridge_unavailable");
+        // Probing can wait through a bridge restart. Revalidate the authorization and
+        // exact Telecom call after that wait, before any answer side effect.
+        if (attempt.expiresAt != null && !Instant.now().isBefore(attempt.expiresAt))
+            return answerFailure(id, "command_expired");
+        if (!stillCurrent.getAsBoolean()) return answerFailure(id, "command_configuration_changed");
+        var refreshed = StandaloneCloudMediaManager.get(context).cloudAnswerTarget(call);
+        if (refreshed == null || !target.androidID().equals(refreshed.androidID()))
+            return answerFailure(id, "call_mismatch");
+        state = refreshed.state();
+        if (state < 0 || state == android.telecom.Call.STATE_DISCONNECTING
+                || state == android.telecom.Call.STATE_DISCONNECTED) return answerFailure(id, "call_ended");
+        if (state == android.telecom.Call.STATE_ACTIVE || state == android.telecom.Call.STATE_HOLDING) {
+            attempt.confirmed = true;
+            attempt.result = new JSONObject().put("command_id", id).put("status", "completed")
+                    .put("result", new JSONObject().put("answered", true).put("android_confirmed", true)).toString();
+            return new JSONObject(attempt.result);
+        }
+        if (refreshed.waitingForTelecom() || state != android.telecom.Call.STATE_RINGING)
+            return answerFailure(id, "call_not_ready");
+        // Reserve before dispatch; an exception is also an unknown outcome.
+        attempt.result = answerFailure(id, "answer_result_unknown").toString();
+        AgentCommandDispatcher.Result result = execute(new AgentCommand(id, "answer", target.androidID(), "", "", ""));
+        JSONObject output = result.success()
+                ? new JSONObject().put("command_id", id).put("status", "completed")
+                    .put("result", new JSONObject().put("answered", true).put("android_confirmed", true))
+                : answerFailure(id, result.error());
+        attempt.result = output.toString();
+        attempt.confirmed = result.success();
+        return output;
+    }
+
+    private static JSONObject answerFailure(String id, String error) throws Exception {
+        return new JSONObject().put("command_id", id).put("status", "failed").put("error", error);
+    }
+
     private JSONObject rememberCommand(String commandKey, JSONObject output) {
         if (commandKey.isEmpty()) return output;
         synchronized (commandsLock) {
@@ -370,8 +520,10 @@ final class StandaloneAgentGateway {
         synchronized (callsLock) {
             String state = event.optString("state", "");
             if ("ended".equals(state)) {
-                if (activeCall != null) {
-                    activeCall.put("state", "ended").put("ended_at", Instant.now().toString())
+                if (activeCall != null && event.optString("call_id").equals(activeCall.optString("android_id"))) {
+                    activeCall.put("missed", "incoming".equals(activeCall.optString("direction"))
+                                    && !activeCall.has("connected_at"))
+                            .put("state", "ended").put("ended_at", Instant.now().toString())
                             .put("updated_at", Instant.now().toString());
                     callHistory.put(activeCall);
                     activeCall = null;
@@ -385,6 +537,9 @@ final class StandaloneAgentGateway {
                 activeCall.put("direction", event.optString("direction"))
                         .put("state", state).put("number", event.optString("number"))
                         .put("updated_at", Instant.now().toString());
+                if (("active".equals(state) || "held".equals(state)) && !activeCall.has("connected_at")) {
+                    activeCall.put("connected_at", Instant.now().toString());
+                }
                 if (event.has("slot_index")) {
                     activeCall.put("slot_index", event.optInt("slot_index", -1))
                             .put("slot_id", event.optInt("slot_id", event.optInt("slot_index", -1)));

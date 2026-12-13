@@ -3,6 +3,178 @@ import XCTest
 
 @MainActor
 final class DeviceCallActionRouterTests: XCTestCase {
+    func testPhoneAcceptedSnapshotSurvivesReconnectAndOldCallTerminal() {
+        let coordinator = WatchCallCoordinator(), a = UUID(), b = UUID(), now = Date()
+        coordinator.publish(callID: "A", callUUID: a, phase: .connecting, number: nil,
+            callerName: nil, updatedAt: now, answeredOnPhone: true)
+        coordinator.publish(callID: "A", callUUID: a, phase: .incoming, number: nil,
+            callerName: nil, updatedAt: now.addingTimeInterval(1))
+        coordinator.refreshMediaPolicy()
+        XCTAssertEqual(coordinator.lastPayload?.phase, .connecting)
+        XCTAssertEqual(coordinator.lastPayload?.answeredOnPhone, true)
+        coordinator.publish(callID: "B", callUUID: b, phase: .incoming, number: nil, callerName: nil)
+        coordinator.endPhoneAnswer(uuid: a)
+        XCTAssertEqual(coordinator.lastPayload?.callUUID, b)
+        XCTAssertEqual(coordinator.lastPayload?.phase, .incoming)
+        XCTAssertEqual(coordinator.lastPayload?.answeredOnPhone, false)
+        coordinator.publish(callID: "A", callUUID: UUID(), phase: .incoming, number: nil, callerName: nil)
+        XCTAssertEqual(coordinator.lastPayload?.answeredOnPhone, false, "Backend ID reuse cannot inherit acceptance")
+    }
+
+
+    func testCloudHandoffReleasesOnlyIdleAliasWithoutEndingAndroidCall() async throws {
+        let context = DeviceCallContext(), backend = DeviceBackendProbe(id: "A")
+        let router = DeviceCallActionRouter(context: context) { _, _ in backend }
+        let event = DeviceCallEvent(agentID: "A", callID: "handoff", state: .ringing,
+            transport: .vowlan, transportEpoch: backend.epoch)
+        let uuid = UUID()
+        let idle = try router.adoptIncoming(event, systemUUID: uuid, service: backend)
+        XCTAssertEqual(router.releaseIdlePresentation(systemUUID: uuid), idle.key)
+        XCTAssertFalse(router.contains(uuid: uuid))
+        _ = router.ingest(event, mode: .automatic)
+        XCTAssertNil(router.route(for: uuid), "A late local snapshot cannot reclaim the cloud system UUID")
+        XCTAssertNotNil(router.route(for: idle.key))
+        XCTAssertEqual(context.registry.latestEvent(for: idle.key)?.state, .ringing)
+        XCTAssertTrue(backend.commands.isEmpty, "Changing presentation ownership must not end the physical call")
+        let owned = try router.adoptIncoming(event, systemUUID: uuid, service: backend)
+        try await router.answer(owned.key)
+        XCTAssertNil(router.releaseIdlePresentation(systemUUID: uuid), "Never steal a local answer already in flight")
+        XCTAssertEqual(router.route(for: uuid)?.key, owned.key)
+        XCTAssertEqual(context.media.owner, owned.key)
+    }
+
+    func testBluetoothPushMatchRequiresAuthenticatedExactIdentityAndLiveRing() {
+        let push = IncomingVoIPCall(bluetoothCallID: "telecom", uuid: UUID(), generation: 1,
+                                   number: "same-number", agentID: "A")
+        let event = DeviceCallEvent(agentID: "A", callID: "telecom", state: .ringing,
+            transport: .bluetooth, transportEpoch: 3, backendGeneration: 9)
+        XCTAssertTrue(BluetoothIncomingCallPolicy.matches(push: push, event: event,
+            authenticatedAgent: "A", callID: "telecom", generation: 9, epoch: 3),
+            "BLE and Relay generations are intentionally different")
+        for agent: String? in [nil, "B"] {
+            XCTAssertFalse(BluetoothIncomingCallPolicy.matches(push: push, event: event,
+                authenticatedAgent: agent, callID: "telecom", generation: 9, epoch: 3))
+        }
+        XCTAssertFalse(BluetoothIncomingCallPolicy.matches(push: push, event: event,
+            authenticatedAgent: "A", callID: "other", generation: 9, epoch: 3))
+        XCTAssertFalse(BluetoothIncomingCallPolicy.matches(push: push, event: event,
+            authenticatedAgent: "A", callID: "telecom", generation: 10, epoch: 3))
+        XCTAssertFalse(BluetoothIncomingCallPolicy.matches(push: push, event: event,
+            authenticatedAgent: "A", callID: "telecom", generation: 9, epoch: 4))
+        for state: CallLifecycleState in [.active, .ended, .ending] {
+            let stale = DeviceCallEvent(agentID: "A", callID: "telecom", state: state,
+                transport: .bluetooth, transportEpoch: 3, backendGeneration: 9)
+            XCTAssertFalse(BluetoothIncomingCallPolicy.matches(push: push, event: stale,
+                authenticatedAgent: "A", callID: "telecom", generation: 9, epoch: 3))
+        }
+    }
+
+    func testBLEPushAdoptionPreservesPresentationAndUsesOnlyBLEBackend() async throws {
+        let context = DeviceCallContext(), backend = DeviceBackendProbe(id: "A")
+        let router = DeviceCallActionRouter(context: context) { agent, transport in
+            guard agent == "A" else { XCTFail("wrong device"); return nil }
+            // The factory is also queried for route availability; nil means
+            // no WLAN service. Only actual backend commands establish the lane.
+            guard transport == .bluetooth else { return nil }
+            return backend
+        }
+        let id = UUID()
+        let event = DeviceCallEvent(agentID: "A", callID: id.uuidString.lowercased(), state: .ringing,
+            transport: .bluetooth, transportEpoch: backend.epoch, backendGeneration: 8)
+        let original = try XCTUnwrap(router.registerIncoming(event, mode: .bluetooth))
+        XCTAssertEqual(original.systemUUID, id, "BLE and APNs use the same Telecom UUID")
+        let pushUUID = UUID()
+        let adopted = try router.adoptIncoming(event, systemUUID: pushUUID, service: backend,
+            presentationCallID: event.callID, presentationGeneration: 1)
+        try await router.answer(adopted.key, source: "callkit")
+        XCTAssertEqual(router.route(for: adopted.key)?.transport, .bluetooth)
+        XCTAssertEqual(router.route(for: adopted.key)?.systemUUID, pushUUID)
+        XCTAssertEqual(router.route(for: adopted.key)?.presentationGeneration, 1)
+        XCTAssertEqual(context.registry.active, adopted.key)
+        XCTAssertEqual(context.media.owner, adopted.key)
+        XCTAssertEqual(backend.commands.count, 1)
+    }
+
+    func testTelecomUUIDSharedByLANAndPushWithoutCrossDeviceCollision() throws {
+        let backend = DeviceBackendProbe(id: "A")
+        let router = DeviceCallActionRouter(context: DeviceCallContext()) { _, _ in backend }
+        let uuid = UUID()
+        let ble = DeviceCallEvent(agentID: "A", callID: "ble", state: .ringing,
+            transport: .bluetooth, transportEpoch: 1)
+        XCTAssertTrue(router.ingest(ble, mode: .vowlan).isEmpty)
+        XCTAssertTrue(router.context.registry.ringing.isEmpty)
+        let a = try XCTUnwrap(router.registerIncoming(.init(agentID: "A", callID: uuid.uuidString.lowercased(),
+            state: .ringing, transport: .vowlan, transportEpoch: 1), mode: .vowlan))
+        XCTAssertEqual(a.systemUUID, uuid)
+        let again = router.registerIncoming(.init(agentID: "A", callID: uuid.uuidString.lowercased(),
+            state: .ringing, transport: .vowlan, transportEpoch: 1), mode: .vowlan)
+        XCTAssertEqual(again, a)
+        let b = try XCTUnwrap(router.registerIncoming(.init(agentID: "B", callID: uuid.uuidString.lowercased(),
+            state: .ringing, transport: .vowlan, transportEpoch: 1), mode: .vowlan))
+        XCTAssertNotEqual(b.systemUUID, uuid)
+        XCTAssertNotNil(router.registerIncoming(ble, mode: .localDual), "Dual mode still accepts BLE ringing")
+        XCTAssertTrue(backend.commands.isEmpty)
+    }
+
+    func testOtherDeviceAnswerPublishesActiveThenOnlyMatchingTerminalToWatch() throws {
+        let old = ConnectionModePreference.selected(); ConnectionModePreference.set(.vowlan)
+        defer { ConnectionModePreference.set(old) }
+        let controller = CallKitController(observesSystemCallbacks: false); controller.setEnabled(false)
+        let service = DeviceBackendProbe(id: "A")
+        let model = AppModel(audioController: AudioSessionController(toneOutput: FixtureToneOutput()),
+            deviceBackend: { _, _ in service }, callKitController: controller)
+        defer { model.stop() }
+        let id = UUID().uuidString
+        _ = model.receiveOwnedCallEvent(.init(agentID: "A", callID: id, state: .ringing,
+            transport: .vowlan, transportEpoch: 1))
+        let uuid = try XCTUnwrap(model.callLifecycleSnapshot.callUUID)
+        _ = model.receiveOwnedCallEvent(.init(agentID: "A", callID: id, state: .active,
+            transport: .vowlan, transportEpoch: 1))
+        XCTAssertTrue(model.callLifecycleSnapshot.state.isTerminal, "Only this iPhone surface retires")
+        XCTAssertEqual(WatchCallCoordinator.shared.lastPayload?.phase, .active)
+        XCTAssertEqual(WatchCallCoordinator.shared.lastPayload?.callUUID, uuid)
+        _ = model.receiveOwnedCallEvent(.init(agentID: "B", callID: id, state: .ended,
+            transport: .vowlan, transportEpoch: 1))
+        XCTAssertEqual(WatchCallCoordinator.shared.lastPayload?.phase, .active)
+        _ = model.receiveOwnedCallEvent(.init(agentID: "A", callID: id, state: .ended,
+            transport: .vowlan, transportEpoch: 1))
+        XCTAssertEqual(WatchCallCoordinator.shared.lastPayload?.phase, .ended)
+        XCTAssertEqual(WatchCallCoordinator.shared.lastPayload?.callUUID, uuid)
+        XCTAssertTrue(service.commands.isEmpty, "Retiring UI must not hang up Android")
+    }
+
+    func testPushFirstOtherDeviceAnswerDoesNotEndWatchOrLoseLaterTerminal() async throws {
+        let old = ConnectionModePreference.selected(); ConnectionModePreference.set(.vowlan)
+        defer { ConnectionModePreference.set(old) }
+        let controller = CallKitController(observesSystemCallbacks: false); controller.setEnabled(false)
+        let service = DeviceBackendProbe(id: "A")
+        let model = AppModel(audioController: AudioSessionController(toneOutput: FixtureToneOutput()),
+            deviceBackend: { _, _ in service }, callKitController: controller)
+        defer { model.stop() }
+        let uuid = UUID(), id = UUID().uuidString
+        controller.setEnabled(true)
+        let reported = expectation(description: "push reported")
+        controller.reportIncomingPush(.init(bluetoothCallID: id, uuid: uuid,
+            generation: 4, number: nil, agentID: "A"),
+            systemReport: { _, _, done in done(nil) }) { _ in reported.fulfill() }
+        await fulfillment(of: [reported], timeout: 2)
+        let coordinator = WatchCallCoordinator(); coordinator.configure(model: model)
+        _ = await coordinator.consumeWatchOwnership(["event": "watch_call_owner", "phase": "active",
+            "call_id": id, "call_uuid": uuid.uuidString])
+        XCTAssertNil(controller.currentSystemCallUUID)
+        XCTAssertEqual(model.callLifecycleSnapshot.state, .ringing,
+            "A Watch ownership message only withdraws local UI, never synthesizes backend ended")
+        _ = model.receiveOwnedCallEvent(.init(agentID: "A", callID: id, state: .active,
+            transport: .vowlan, transportEpoch: 1))
+        XCTAssertEqual(WatchCallCoordinator.shared.lastPayload?.phase, .active)
+        XCTAssertEqual(WatchCallCoordinator.shared.lastPayload?.callUUID, uuid)
+        _ = model.receiveOwnedCallEvent(.init(agentID: "A", callID: id, state: .ended,
+            transport: .vowlan, transportEpoch: 1))
+        XCTAssertEqual(WatchCallCoordinator.shared.lastPayload?.phase, .ended)
+        XCTAssertEqual(WatchCallCoordinator.shared.lastPayload?.callUUID, uuid)
+        XCTAssertTrue(service.commands.isEmpty)
+    }
+
     func testPushFirstAdoptionKeepsUUIDAndLifecycleThroughAnswerAndEnd() async throws {
         let old = ConnectionModePreference.selected(); ConnectionModePreference.set(.vowlan)
         defer { ConnectionModePreference.set(old) }
@@ -29,6 +201,10 @@ final class DeviceCallActionRouterTests: XCTestCase {
         XCTAssertEqual(model.callLifecycleSnapshot.callID, "backend")
         XCTAssertEqual(model.callLifecycleSnapshot.callUUID, uuid)
         XCTAssertEqual(model.callLifecycleSnapshot.generation, 7)
+        XCTAssertEqual(model.callLifecycleSnapshot.state, .connecting)
+        XCTAssertNil(model.callConnectedAt, "An answer ACK is not carrier connection evidence")
+        _ = model.receiveOwnedCallEvent(.init(agentID: "A", callID: "canonical", state: .active,
+            transport: .vowlan, transportEpoch: 1, backendCallID: "backend"))
         XCTAssertEqual(model.callLifecycleSnapshot.state, .active)
         try await model.callKitAnswer(uuid: uuid, origin: .system)
         XCTAssertEqual(service.commands, ["answer:backend"])
@@ -735,4 +911,135 @@ private final class DeviceBackendProbe: DeviceCallBackend {
         await beforeEndReply()
     }
     func dtmf(_ digits: String, callID: String, generation: UInt64?) async throws { commands.append("dtmf:\(callID):\(digits)") }
+}
+
+@MainActor
+final class CloudAnswerProgressIntegrationTests: XCTestCase {
+    private func incoming(uuid: UUID = UUID(), generation: UInt64 = 1, agent: String = "A") throws -> IncomingVoIPCall {
+        try IncomingVoIPCall(userInfo: ["event": "incoming_call", "call_id": "call-a",
+            "call_uuid": uuid.uuidString, "agent_id": agent, "generation": generation,
+            "number": "13800138000", "call_secret": String(repeating: "x", count: 32),
+            "media_url": "wss://relay.example/v1/calls/\(uuid.uuidString.lowercased())/connect"])
+    }
+
+    func testHTTPFailureThenWebSocketAnswerWaitsForRealPlayback() throws {
+        let call = try incoming(), start = Date()
+        let coordinator = CloudAnswerProgressCoordinator()
+        defer { coordinator.cancel() }
+        coordinator.begin(for: call, at: start)
+        coordinator.apply(.relayUnavailable, for: call, at: start.addingTimeInterval(0.1))
+        coordinator.apply(.control(status: "answer_ok", role: nil), for: call, at: start.addingTimeInterval(0.2))
+        coordinator.apply(.control(status: "active", role: nil), for: call, at: start.addingTimeInterval(0.3))
+        XCTAssertNil(coordinator.progress?.failure)
+        XCTAssertEqual(coordinator.progress?.stage, .connectingVoice)
+        coordinator.apply(.downlinkAudio, for: call, at: start.addingTimeInterval(0.4))
+        XCTAssertNil(coordinator.progress)
+    }
+
+    func testNoCloudAttemptMeansNoCloudTimeout() {
+        var value = CloudAnswerProgress(startedAt: Date(timeIntervalSince1970: 0))
+        value.tick(at: Date(timeIntervalSince1970: 120))
+        XCTAssertNil(value.failure)
+        XCTAssertFalse(CloudAnswerProgressPolicy.mayEnd(failed: UUID(), systemCall: nil, sessionCall: nil))
+    }
+
+    func testActiveWithoutPlaybackStillTimesOut() throws {
+        let call = try incoming(), start = Date()
+        let coordinator = CloudAnswerProgressCoordinator()
+        defer { coordinator.cancel() }
+        coordinator.begin(for: call, at: start)
+        coordinator.apply(.control(status: "active", role: nil), for: call, at: start.addingTimeInterval(1))
+        coordinator.apply(.control(status: "pcm_first_frame", role: nil), for: call, at: start.addingTimeInterval(2))
+        coordinator.tick(at: start.addingTimeInterval(16))
+        XCTAssertEqual(coordinator.progress?.failure, .androidNoAudio(callAnswered: true))
+    }
+
+    func testFailureHoldCancelledOnSessionReplacement() async throws {
+        let old = try incoming(), next = try incoming()
+        let coordinator = CloudAnswerProgressCoordinator(failureHold: .milliseconds(10))
+        defer { coordinator.cancel() }
+        var failures = 0
+        coordinator.onFailure = { _, _ in failures += 1 }
+        coordinator.begin(for: old)
+        coordinator.apply(.control(status: "answer_unavailable", role: nil), for: old)
+        coordinator.begin(for: next)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(failures, 0)
+        XCTAssertEqual(coordinator.progress?.stage, .connectingCloud)
+        XCTAssertNil(coordinator.progress?.failure)
+    }
+
+    func testSameUUIDWithDifferentGenerationOrDeviceCannotFinishProgress() throws {
+        let call = try incoming()
+        let coordinator = CloudAnswerProgressCoordinator()
+        defer { coordinator.cancel() }
+        coordinator.begin(for: call)
+        coordinator.apply(.downlinkAudio, for: try incoming(uuid: call.uuid, generation: 2))
+        coordinator.apply(.downlinkAudio, for: try incoming(uuid: call.uuid, agent: "B"))
+        XCTAssertNotNil(coordinator.progress)
+        coordinator.apply(.downlinkAudio, for: call)
+        XCTAssertNil(coordinator.progress)
+    }
+
+    func testFailureRequiresCurrentSessionAndFiresOnlyOnce() async throws {
+        let call = try incoming()
+        let coordinator = CloudAnswerProgressCoordinator(failureHold: .zero)
+        defer { coordinator.cancel() }
+        let done = expectation(description: "one failure")
+        var failures = 0
+        coordinator.onFailure = { failure, received in
+            XCTAssertEqual(failure, .androidNoAudio(callAnswered: false))
+            XCTAssertTrue(CloudAnswerProgressCoordinator.sameAttempt(received, call))
+            failures += 1; done.fulfill()
+        }
+        coordinator.begin(for: call)
+        coordinator.apply(.control(status: "answer_unavailable", role: nil), for: call)
+        coordinator.apply(.control(status: "action_error", role: nil), for: call)
+        await fulfillment(of: [done], timeout: 1)
+        XCTAssertEqual(failures, 1)
+        coordinator.begin(for: call)
+        XCTAssertNil(coordinator.progress, "A duplicate accepted action cannot restart a completed attempt")
+    }
+
+    func testExpiredOwnerCannotDispatchDelayedFailure() async throws {
+        let call = try incoming()
+        let coordinator = CloudAnswerProgressCoordinator(failureHold: .milliseconds(10))
+        defer { coordinator.cancel() }
+        var current = true, failures = 0
+        coordinator.isCurrent = { _ in current }
+        coordinator.onFailure = { _, _ in failures += 1 }
+        coordinator.begin(for: call)
+        coordinator.apply(.control(status: "answer_unavailable", role: nil), for: call)
+        current = false
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(failures, 0)
+    }
+
+    func testDuplicateBeginDoesNotRenewDeadlineOrDoubleCountHistory() throws {
+        let call = try incoming(), start = Date()
+        let suite = "cloud-answer-test-\(UUID().uuidString)"
+        let history = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { history.removePersistentDomain(forName: suite) }
+        let coordinator = CloudAnswerProgressCoordinator(history: history)
+        defer { coordinator.cancel() }
+        coordinator.begin(for: call, at: start)
+        coordinator.begin(for: call, at: start.addingTimeInterval(9))
+        XCTAssertEqual(coordinator.progress?.startedAt, start)
+        coordinator.apply(.downlinkAudio, for: call, at: start.addingTimeInterval(2))
+        coordinator.begin(for: call)
+        XCTAssertNil(coordinator.progress)
+        XCTAssertEqual((history.array(forKey: CloudAnswerDurationHistory.key) ?? []).count, 1)
+    }
+
+    func testProgressPublishesWithoutCallKitOrCallerNameWrites() throws {
+        let coordinator = CloudAnswerProgressCoordinator()
+        defer { coordinator.cancel() }
+        var published: [CloudAnswerStage] = []
+        coordinator.onProgress = { if let value = $0 { published.append(value.stage) } }
+        let call = try incoming()
+        coordinator.begin(for: call)
+        coordinator.apply(.earlyReceipt(agentConnected: false), for: call)
+        coordinator.apply(.control(status: "answer_ok", role: nil), for: call)
+        XCTAssertEqual(published, [.connectingCloud, .waitingForAndroid, .connectingVoice])
+    }
 }

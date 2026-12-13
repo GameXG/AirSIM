@@ -3,15 +3,18 @@ import Foundation
 
 enum VoWLANAuthenticatedHealth {
     static func fetch(agentID: String, endpoint: VoWLANEndpoint, credential: VoWLANCredential,
-                      transport: LocalDeviceDirectory.HealthTransport) async throws -> VoWLANHealthIdentity {
+                      timeout: TimeInterval = 8, transport: LocalDeviceDirectory.HealthTransport) async throws -> VoWLANHealthIdentity {
         let signature = try VoWLANRequestSigner(credential: credential).sign(method: "GET", path: "/v1/health", body: Data())
         var request = URLRequest(url: endpoint.controlBaseURL.appendingPathComponent("v1/health"))
         // Tailscale/VPN round trips can exceed the old 4s budget even when the
         // gateway is healthy; the encrypted route proof already bound this peer.
-        request.timeoutInterval = 8
+        request.timeoutInterval = timeout
         request.cachePolicy = .reloadIgnoringLocalCacheData
         VoWLANController.apply(signature, to: &request)
         let response = try await transport(request)
+        if response.statusCode == 429 || (500...599).contains(response.statusCode) {
+            throw APIError.http(response.statusCode, nil)
+        }
         guard response.statusCode == 200,
               let identity = try? JSONDecoder().decode(VoWLANHealthIdentity.self, from: response.body),
               identity.ok, identity.agentID == agentID,
@@ -34,21 +37,47 @@ protocol LocalDeviceCredentialStoring: Sendable {
     func legacy() -> VoWLANCredential?
 }
 
+/// Display-only grace for a failed long poll. It never authorizes a call/API route.
+enum LocalDeviceDisplayPolicy {
+    static let recoveryGrace: TimeInterval = 90
+    static func isTransient(_ error: Error) -> Bool {
+        if let error = error as? URLError {
+            return [.timedOut, .networkConnectionLost, .notConnectedToInternet,
+                    .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed].contains(error.code)
+        }
+        if case let APIError.http(status, _) = error { return status == 429 || (500...599).contains(status) }
+        return false
+    }
+    static func isOnline(verified: Bool, trustRevoked: Bool, lastObservation: Date, now: Date) -> Bool {
+        guard !trustRevoked else { return false }
+        return verified || (0..<recoveryGrace).contains(now.timeIntervalSince(lastObservation))
+    }
+}
+
 @MainActor
 final class LocalDeviceDirectory: ObservableObject {
     typealias HealthTransport = @Sendable (URLRequest) async throws -> WiredHTTPResponse
     private let credentials: any LocalDeviceCredentialStoring
     private let healthTransport: HealthTransport
+    private let telemetryInterval: Duration
     private let legacyBinding: () -> String?
     private let bluetoothReady: (String) -> Bool
     private let apiFactory: @Sendable (LocalAgentRoute) -> AirSIMAPI
+    private let e2eKeys: any E2EKeyStoring
     private final class Peer {
         let endpoint: VoWLANEndpoint
         let api: AirSIMAPI
         let credential: VoWLANCredential
         let epoch: UInt64
         var metadata: VoWLANHealthIdentity
+        var simSlotsReceivedAt = Date()
+        var telemetry: Task<Void, Never>?
+        func cancelPolling() {
+            poll?.cancel(); poll = nil
+            telemetry?.cancel(); telemetry = nil
+        }
         var verified = true
+        var displayTrustRevoked = false
         var lastObservation = Date()
         var revision: UInt64 = AgentEventCursor.initial
         var poll: Task<Void, Never>?
@@ -61,27 +90,50 @@ final class LocalDeviceDirectory: ObservableObject {
     private var peers: [String: Peer] = [:]
     private var verification: [String: UUID] = [:]
     private var pendingCredentials: [String: VoWLANCredential] = [:]
+    /// The E2E SMS key change of a claim, committed with the credential it arrived with.
+    private var pendingE2E: [String: (credential: VoWLANCredential, change: E2EPairingKeyChange)] = [:]
     private var epoch: UInt64 = 0
     private var enabled = false
     private var forgotten = Set<String>()
     var onCallEvent: ((DeviceCallEvent) -> Void)?
+    var onCallSnapshot: ((String, CallStatus) -> Void)?
     var onHistory: (([CallRecord], String) -> Bool)?
     var onVerified: ((AirSIMAPI) -> Void)?
     init(credentials: any LocalDeviceCredentialStoring = KeychainLocalDeviceCredentials(),
          legacyBinding: @escaping () -> String? = { AndroidAgentBindingPreference.selected() },
          bluetoothReady: @escaping (String) -> Bool = { _ in false },
          apiFactory: @escaping @Sendable (LocalAgentRoute) -> AirSIMAPI = { AirSIMAPI(route: $0) },
+         e2eKeys: any E2EKeyStoring = KeychainE2EKeyStore.shared,
+         telemetryInterval: Duration = .seconds(60),
          healthTransport: @escaping HealthTransport = { request in
              try await WiredHTTPTransport().send(request)
          }) {
         self.credentials = credentials; self.legacyBinding = legacyBinding
         self.bluetoothReady = bluetoothReady; self.healthTransport = healthTransport
         self.apiFactory = apiFactory
+        self.e2eKeys = e2eKeys
+        self.telemetryInterval = telemetryInterval
     }
     var agentIDs: [String] { Array(peers.keys).sorted() }
     func lastObservation(for agentID: String) -> Date? { peers[agentID]?.lastObservation }
     func transportEpoch(for agentID: String) -> UInt64 { peers[agentID]?.epoch ?? 0 }
+    func isOnlineForDisplay(_ agentID: String, at now: Date = Date()) -> Bool {
+        guard let peer = peers[agentID] else { return false }
+        return LocalDeviceDisplayPolicy.isOnline(verified: peer.verified,
+            trustRevoked: peer.displayTrustRevoked, lastObservation: peer.lastObservation, now: now)
+    }
+    func presentationMetadata(for agentID: String) -> VoWLANHealthIdentity? {
+        isOnlineForDisplay(agentID) ? peers[agentID]?.metadata : nil
+    }
+    func presentationRoute(for agentID: String) -> LocalAgentRoute? {
+        isOnlineForDisplay(agentID) ? peers[agentID]?.api.route : nil
+    }
     func metadata(for agentID: String) -> VoWLANHealthIdentity? { peers[agentID]?.verified == true ? peers[agentID]?.metadata : nil }
+    func simTelemetry(for agentID: String, forDisplay: Bool = false) -> (slots: [AndroidSIMSlot], receivedAt: Date)? {
+        guard let peer = peers[agentID], (forDisplay ? isOnlineForDisplay(agentID) : peer.verified),
+              let slots = peer.metadata.simSlots else { return nil }
+        return (slots, peer.simSlotsReceivedAt)
+    }
     func routes(for agentID: String) -> LocalDeviceRoutes? {
         let bluetooth = bluetoothReady(agentID)
         guard peers[agentID] != nil || bluetooth else { return nil }
@@ -90,9 +142,23 @@ final class LocalDeviceDirectory: ObservableObject {
             bluetoothReady: bluetooth)
     }
     func api(for agentID: String) -> AirSIMAPI? { peers[agentID]?.verified == true ? peers[agentID]?.api : nil }
-    func stagePairing(agentID: String, credential: VoWLANCredential) {
+    func stagePairing(agentID: String, credential: VoWLANCredential, e2e: E2EPairingKeyChange? = nil) {
         forgotten.remove(agentID)
         pendingCredentials[agentID] = credential
+        pendingE2E[agentID] = e2e.map { (credential, $0) }
+    }
+
+    /// The claim reply is not authenticated, so its E2E SMS key change waits until the credential
+    /// it arrived with is proven (route proof or signed health), like the credential itself.
+    /// Synchronous on purpose: verifyPairing must not suspend between its token check and the
+    /// peer update.
+    private func commitStagedE2E(agentID: String, credential: VoWLANCredential) throws {
+        guard let staged = pendingE2E[agentID], staged.credential == credential else { return }
+        switch staged.change {
+        case .save(let record): try e2eKeys.save(record, agentID: agentID)
+        case .remove: e2eKeys.remove(agentID: agentID)
+        }
+        pendingE2E.removeValue(forKey: agentID)
     }
 
     /// Persists a pairing whose encrypted route proof already verified. A
@@ -112,6 +178,7 @@ final class LocalDeviceDirectory: ObservableObject {
         VoWLANPairingRecordStore.remember(
             agentID: agentID, credential: credential, endpoint: endpoint,
             deviceName: deviceName)
+        try commitStagedE2E(agentID: agentID, credential: credential)
         pendingCredentials.removeValue(forKey: agentID)
     }
     func verify(agentID: String, endpoint: VoWLANEndpoint) async throws {
@@ -148,14 +215,17 @@ final class LocalDeviceDirectory: ObservableObject {
         }
     }
     func verifyPairing(agentID: String, endpoint: VoWLANEndpoint, credential: VoWLANCredential) async throws {
-        guard !agentID.isEmpty, PairedAndroidDeviceStore.permits(agentID) else { throw VoWLANControllerError.notPaired }
+        guard !agentID.isEmpty, PairedAndroidDeviceStore.permits(agentID),
+              !VoWLANPairingRecordStore.isExcluded(agentID: agentID, endpoint: endpoint) else { throw VoWLANControllerError.notPaired }
         let token = UUID()
         verification[agentID] = token
         let identity: VoWLANHealthIdentity
         do { identity = try await authenticatedHealth(agentID: agentID, endpoint: endpoint, credential: credential) }
         catch {
             if !Task.isCancelled, verification[agentID] == token, peers[agentID]?.endpoint == endpoint {
-                peers[agentID]?.verified = false; objectWillChange.send()
+                peers[agentID]?.verified = false
+                peers[agentID]?.displayTrustRevoked = (peers[agentID]?.displayTrustRevoked ?? false) || !LocalDeviceDisplayPolicy.isTransient(error)
+                objectWillChange.send()
             }
             throw error
         }
@@ -163,21 +233,24 @@ final class LocalDeviceDirectory: ObservableObject {
         guard verification[agentID] == token, PairedAndroidDeviceStore.permits(agentID) else { throw CancellationError() }
         let store = credentials
         try await Task.detached { try store.save(credential, agentID: agentID) }.value
-        guard verification[agentID] == token else { throw CancellationError() }
+        guard verification[agentID] == token,
+              !VoWLANPairingRecordStore.isExcluded(agentID: agentID, endpoint: endpoint) else { throw CancellationError() }
         VoWLANPairingRecordStore.remember(
             agentID: agentID, credential: credential, endpoint: endpoint,
-            deviceName: identity.deviceName)
+            deviceName: identity.deviceName, replaceSameHost: true)
+        try commitStagedE2E(agentID: agentID, credential: credential)
         pendingCredentials.removeValue(forKey: agentID)
         if let old = peers[agentID], old.endpoint == endpoint, old.credential == credential {
             // The address can stay identical across VPN -> Wi-Fi. A successful
             // new proof must supersede the old path's long poll as well, or its
             // delayed failure can mark this freshly verified peer offline.
-            old.poll?.cancel(); old.poll = nil
+            old.cancelPolling()
             old.revision = AgentEventCursor.initial
-            old.metadata = identity; old.verified = true
+            old.metadata = identity; old.verified = true; old.displayTrustRevoked = false
+            old.simSlotsReceivedAt = Date()
             old.lastObservation = Date()
         } else {
-            peers[agentID]?.poll?.cancel()
+            peers[agentID]?.cancelPolling()
             epoch &+= 1
             peers[agentID] = Peer(endpoint: endpoint,
                 api: apiFactory(.vowlan(endpoint: endpoint, credential: credential)),
@@ -187,10 +260,17 @@ final class LocalDeviceDirectory: ObservableObject {
         if let api = api(for: agentID) { onVerified?(api) }
         if enabled { subscribe(agentID: agentID) }
     }
+    func invalidateEndpoint(agentID: String, endpoint: VoWLANEndpoint) {
+        verification[agentID] = UUID()
+        if peers[agentID]?.endpoint == endpoint {
+            peers.removeValue(forKey: agentID)?.cancelPolling()
+            objectWillChange.send()
+        }
+    }
     func invalidateRemoteRoute(agentID: String) {
         verification[agentID] = UUID()
         if peers[agentID]?.endpoint.usesTLS == true {
-            peers.removeValue(forKey: agentID)?.poll?.cancel()
+            peers.removeValue(forKey: agentID)?.cancelPolling()
             objectWillChange.send()
         }
     }
@@ -198,8 +278,9 @@ final class LocalDeviceDirectory: ObservableObject {
     func forget(agentID: String) async throws {
         forgotten.insert(agentID)
         verification[agentID] = UUID()
-        peers.removeValue(forKey: agentID)?.poll?.cancel()
+        peers.removeValue(forKey: agentID)?.cancelPolling()
         pendingCredentials.removeValue(forKey: agentID)
+        pendingE2E.removeValue(forKey: agentID)
         let store = credentials
         await Task.detached { store.remove(agentID: agentID) }.value
         objectWillChange.send()
@@ -210,7 +291,7 @@ final class LocalDeviceDirectory: ObservableObject {
     }
     func stop(except agentID: String? = nil) {
         enabled = false
-        for (id, peer) in peers where id != agentID { peer.poll?.cancel(); peer.poll = nil }
+        for (id, peer) in peers where id != agentID { peer.cancelPolling() }
     }
 
     /// Do not wait for a suspended long poll or its exponential backoff on wake.
@@ -219,8 +300,7 @@ final class LocalDeviceDirectory: ObservableObject {
     func refreshAfterForeground() {
         guard enabled else { return }
         for (id, peer) in peers {
-            peer.poll?.cancel()
-            peer.poll = nil
+            peer.cancelPolling()
             peer.revision = AgentEventCursor.initial
             subscribe(agentID: id)
         }
@@ -233,13 +313,28 @@ final class LocalDeviceDirectory: ObservableObject {
         guard enabled else { return }
         for (id, peer) in peers {
             verification[id] = UUID()
-            peer.poll?.cancel()
-            peer.poll = nil
+            peer.cancelPolling()
             peer.verified = false
             peer.revision = AgentEventCursor.initial
             subscribe(agentID: id)
         }
         objectWillChange.send()
+    }
+
+    func verifyCallRoute(agentID: String, route: LocalAgentRoute, timeout: TimeInterval) async throws {
+        switch route {
+        case let .vowlan(endpoint, credential):
+            _ = try await VoWLANAuthenticatedHealth.fetch(agentID: agentID, endpoint: endpoint,
+                credential: credential, timeout: timeout, transport: healthTransport)
+        }
+    }
+
+    func resumeCallEvents(agentID: String, on route: LocalAgentRoute) {
+        guard let peer = peers[agentID], peer.api.route == route,
+              enabled || peer.poll != nil else { return }
+        peer.cancelPolling()
+        peer.revision = AgentEventCursor.initial
+        subscribe(agentID: agentID)
     }
 
     private func authenticatedHealth(agentID: String, endpoint: VoWLANEndpoint,
@@ -248,8 +343,36 @@ final class LocalDeviceDirectory: ObservableObject {
             credential: credential, transport: healthTransport)
     }
 
+    /// Supplementary telemetry never waits in the call-event loop. A timeout does
+    /// not declare an otherwise responsive call connection offline.
+    func refreshSIMTelemetry(agentID: String) async {
+        guard let peer = peers[agentID], peer.verified else { return }
+        let generation = verification[agentID]
+        let requestedAt = Date()
+        do {
+            let identity = try await authenticatedHealth(agentID: agentID,
+                endpoint: peer.endpoint, credential: peer.credential)
+            guard !Task.isCancelled, peers[agentID] === peer, peer.verified,
+                  verification[agentID] == generation,
+                  requestedAt.timeIntervalSinceReferenceDate >= peer.simSlotsReceivedAt.timeIntervalSinceReferenceDate,
+                  let slots = identity.simSlots else { return }
+            // nil means unsupported; [] is an authenticated SIM removal.
+            peer.metadata.simSlots = slots
+            peer.simSlotsReceivedAt = requestedAt
+            objectWillChange.send()
+        } catch { /* Preserve the last sample's original expiry; retry on the next tick. */ }
+    }
+
     private func subscribe(agentID: String) {
         guard let peer = peers[agentID], peer.poll == nil else { return }
+        let telemetryInterval = self.telemetryInterval
+        peer.telemetry = Task { [weak self, weak peer] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: telemetryInterval) } catch { return }
+                guard let self, let peer, self.peers[agentID] === peer else { return }
+                await self.refreshSIMTelemetry(agentID: agentID)
+            }
+        }
         peer.poll = Task { [weak self, weak peer] in
             guard let peer else { return }
             var legacy = false
@@ -263,7 +386,8 @@ final class LocalDeviceDirectory: ObservableObject {
                         let identity = try await self.authenticatedHealth(agentID: agentID,
                             endpoint: peer.endpoint, credential: peer.credential)
                         guard self.peers[agentID] === peer, !Task.isCancelled else { return }
-                        peer.metadata = identity; peer.verified = true
+                        peer.metadata = identity; peer.verified = true; peer.displayTrustRevoked = false
+                        peer.simSlotsReceivedAt = Date()
                         peer.lastObservation = Date()
                         peer.revision = AgentEventCursor.initial
                         self.objectWillChange.send()
@@ -275,6 +399,7 @@ final class LocalDeviceDirectory: ObservableObject {
                             : try await peer.api.waitForCallEvent(after: peer.revision, timeout: 25)
                     } catch APIError.http(404, _) { legacy = true; continue }
                     guard let self, self.peers[agentID] === peer, !Task.isCancelled else { return }
+                    self.onCallSnapshot?(agentID, status)
                     backoff = 2
                     peer.lastObservation = Date()
                     peer.revision = AgentEventCursor.advanced(from: peer.revision, to: status.revision ?? 0)
@@ -303,7 +428,9 @@ final class LocalDeviceDirectory: ObservableObject {
                     if error is CancellationError || (error as? URLError)?.code == .cancelled {
                         try? await Task.sleep(for: .milliseconds(150)); continue
                     }
-                    if peer.verified { peer.verified = false; self.objectWillChange.send() }
+                    peer.verified = false
+                    peer.displayTrustRevoked = peer.displayTrustRevoked || !LocalDeviceDisplayPolicy.isTransient(error)
+                    self.objectWillChange.send()
                     do {
                         try await Task.sleep(for: .seconds(backoff))
                         backoff = min(10, backoff * 2)
@@ -323,6 +450,6 @@ final class LocalDeviceDirectory: ObservableObject {
         default: state = .connecting
         }
         return DeviceCallEvent(agentID: agentID, callID: call.androidID ?? call.id, state: terminal ? .ended : state,
-            transport: .vowlan, transportEpoch: epoch, number: call.number, direction: call.direction, backendCallID: call.id)
+            transport: .vowlan, transportEpoch: epoch, number: call.number, direction: call.direction, backendCallID: call.id, slotIndex: call.slotIndex)
     }
 }

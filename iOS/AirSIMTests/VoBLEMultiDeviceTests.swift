@@ -2,10 +2,309 @@ import XCTest
 import Combine
 import CoreBluetooth
 import CryptoKit
+import Security
 @testable import AirSIM
 
 @MainActor
 final class VoBLEMultiDeviceTests: XCTestCase {
+    func testKeychainCredentialRotationPreservesRecordOnWriteFailure() throws {
+        var stored: Data?
+        var updateError: OSStatus?
+        var adds = 0
+        let store = VoBLEPairingStore(service: "com.airsim.tests.reconnect", updateItem: { _, attributes in
+            if let updateError { return updateError }
+            guard stored != nil else { return errSecItemNotFound }
+            stored = (attributes as NSDictionary)[kSecValueData] as? Data
+            return errSecSuccess
+        }, addItem: { attributes in
+            adds += 1
+            stored = (attributes as NSDictionary)[kSecValueData] as? Data
+            return errSecSuccess
+        })
+        let first = VoBLEStoredPeer(identity: "fixture", pairingKey: Data(repeating: 1, count: 32), createdAt: Date())
+        let next = VoBLEStoredPeer(identity: "fixture", pairingKey: Data(repeating: 2, count: 32), createdAt: Date())
+        try store.save(first)
+        XCTAssertEqual(try JSONDecoder().decode(VoBLEStoredPeer.self, from: XCTUnwrap(stored)), first)
+        try store.save(next)
+        XCTAssertEqual(try JSONDecoder().decode(VoBLEStoredPeer.self, from: XCTUnwrap(stored)), next)
+        updateError = errSecInteractionNotAllowed
+        XCTAssertThrowsError(try store.save(first))
+        XCTAssertEqual(try JSONDecoder().decode(VoBLEStoredPeer.self, from: XCTUnwrap(stored)), next)
+        XCTAssertEqual(adds, 1, "An update failure must not fall through to delete/re-add")
+    }
+
+    func testRecoveryContinuesBeyondFiveAttemptsAndStopsWithHub() async throws {
+        let id = UUID(), io = RadioIOProbe()
+        var delays: [TimeInterval] = []
+        let hub = VoBLEDeviceHub(radio: VoBLERadioController(io: io), pairingStore: MemoryPairings(),
+            knownPeripheral: { $0 == id }, knownRecoveryAgent: { _ in false }, sleep: { delay in
+                delays.append(delay)
+                try await Task.sleep(for: .milliseconds(5))
+            })
+        defer { hub.stop() }
+        _ = hub.prepare(peripheralID: id)
+        hub.select(peripheralID: id)
+        hub.start()
+        for _ in 0..<100 where io.retrieved.count < 9 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertGreaterThanOrEqual(io.retrieved.count, 9, "Leaving Bluetooth range must not permanently exhaust recovery")
+        XCTAssertTrue(delays.contains(30), "Long absences use bounded low-frequency retries")
+        XCTAssertTrue(delays.allSatisfy { $0 <= 30 })
+        hub.stop()
+        let stoppedCount = io.retrieved.count
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(io.retrieved.count, stoppedCount)
+    }
+
+    func testRecoveryDoesNotRestartAnInFlightHandshakeOrReadyCall() async throws {
+        let id = UUID(), io = RadioIOProbe()
+        let hub = VoBLEDeviceHub(radio: VoBLERadioController(io: io), pairingStore: MemoryPairings(),
+            knownPeripheral: { $0 == id }, knownRecoveryAgent: { _ in false }, sleep: { _ in
+                try await Task.sleep(for: .milliseconds(5))
+            })
+        defer { hub.stop() }
+        let session = hub.prepare(peripheralID: id)
+        hub.select(peripheralID: id)
+        hub.start()
+        session.central.apply(.discovered(id))
+        session.central.apply(.connected)
+        io.retrieved.removeAll()
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertTrue(io.retrieved.isEmpty, "Service discovery owns the connection until its own deadline")
+        authenticate(session.central, as: "ready-peer")
+        hub.setCallActive(true)
+        let scans = io.scans
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertTrue(io.retrieved.isEmpty)
+        XCTAssertEqual(io.scans, scans)
+        XCTAssertEqual(session.central.state, .ready)
+    }
+
+    func testRecoveryDefersOtherConnectionWorkDuringCall() async throws {
+        let id = UUID(), io = RadioIOProbe()
+        let hub = VoBLEDeviceHub(radio: VoBLERadioController(io: io), pairingStore: MemoryPairings(),
+            knownPeripheral: { $0 == id }, knownRecoveryAgent: { _ in false }, sleep: { _ in
+                try await Task.sleep(for: .milliseconds(5))
+            })
+        defer { hub.stop() }
+        _ = hub.prepare(peripheralID: id)
+        hub.select(peripheralID: id)
+        hub.start()
+        hub.setCallActive(true)
+        io.retrieved.removeAll()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertTrue(io.retrieved.isEmpty)
+        hub.setCallActive(false)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertFalse(io.retrieved.isEmpty)
+    }
+
+    func testFailedAddressRecoveryCanRetryAfterCooldownWithoutRePairing() async throws {
+        let binding = AndroidAgentBindingPreference.selected()
+        AndroidAgentBindingPreference.set("recovery-A")
+        defer { AndroidAgentBindingPreference.set(binding) }
+        var now = Date()
+        let old = UUID(), rotated = UUID(), io = RadioIOProbe()
+        let radio = VoBLERadioController(io: io)
+        let hub = VoBLEDeviceHub(radio: radio, pairingStore: MemoryPairings(),
+            knownPeripheral: { $0 == old }, knownRecoveryAgent: { $0 == "recovery-A" }, now: { now })
+        defer { hub.stop() }
+        _ = hub.prepare(peripheralID: old)
+        hub.select(peripheralID: old)
+        hub.start()
+        let peer = VoBLEDiscoveredPeer(id: rotated, name: "untrusted", signal: -40)
+        radio.onDiscovered?(peer)
+        let candidate = try XCTUnwrap(hub.sessions[rotated])
+        candidate.central.apply(.authenticationFailed("interrupted handshake"))
+        await Task.yield()
+        for _ in 0..<10 where hub.sessions[rotated] != nil { await Task.yield() }
+        XCTAssertNil(hub.sessions[rotated], "Failed untrusted probes must not accumulate sessions")
+        io.retrieved.removeAll()
+        radio.onDiscovered?(peer)
+        XCTAssertFalse(io.retrieved.contains(rotated), "Do not busy-loop on rejected advertisers")
+        now = now.addingTimeInterval(61)
+        radio.onDiscovered?(peer)
+        XCTAssertTrue(io.retrieved.contains(rotated), "An interrupted recovery is not a permanent blacklist")
+        XCTAssertEqual(hub.selectedPeripheralID, old, "Only authenticated identity may replace the selected mapping")
+    }
+
+    func testAddressRecoveryWindowLimitsAndRenewsProbeBudget() {
+        var budget = VoBLEAddressRecoveryBudget()
+        let now = Date(), ids = [UUID(), UUID(), UUID(), UUID()]
+        for id in ids.prefix(3) { XCTAssertTrue(budget.admit(id, now: now)) }
+        XCTAssertFalse(budget.admit(ids[0], now: now.addingTimeInterval(20)))
+        XCTAssertFalse(budget.admit(ids[3], now: now.addingTimeInterval(59)))
+        XCTAssertTrue(budget.admit(ids[0], now: now.addingTimeInterval(60)))
+    }
+
+    func testReturningPeerRetriesAfterCleanDisconnectWithoutAnotherAdvertisement() async throws {
+        let id = UUID(), io = RadioIOProbe()
+        let hub = VoBLEDeviceHub(radio: VoBLERadioController(io: io), pairingStore: MemoryPairings(),
+            knownPeripheral: { $0 == id }, knownRecoveryAgent: { _ in false })
+        defer { hub.stop() }
+        let session = hub.prepare(peripheralID: id)
+        hub.select(peripheralID: id)
+        hub.start()
+        authenticate(session.central, as: "returning-peer")
+        try await Task.sleep(for: .milliseconds(50)) // Ready cancels the initial recovery timer.
+        io.retrieved.removeAll()
+        session.central.apply(.disconnected(nil))
+        try await Task.sleep(for: .milliseconds(1300))
+        XCTAssertTrue(io.retrieved.contains(id), "A clean disconnect must retry the retained pairing without manual selection")
+    }
+
+    func testReturningPeerRetriesWhenFailureImmediatelyBecomesScanning() async throws {
+        let id = UUID(), io = RadioIOProbe()
+        let hub = VoBLEDeviceHub(radio: VoBLERadioController(io: io), pairingStore: MemoryPairings(),
+            knownPeripheral: { $0 == id }, knownRecoveryAgent: { _ in false })
+        defer { hub.stop() }
+        let session = hub.prepare(peripheralID: id)
+        hub.select(peripheralID: id)
+        hub.start()
+        authenticate(session.central, as: "returning-peer")
+        try await Task.sleep(for: .milliseconds(50))
+        io.retrieved.removeAll()
+        session.central.apply(.disconnected("out of range"))
+        session.central.apply(.bluetoothPoweredOn)
+        try await Task.sleep(for: .milliseconds(1300))
+        XCTAssertTrue(io.retrieved.contains(id), "A transient failed state must not lose the reconnect request")
+    }
+
+    func testAddressRotationProbesBoundedCandidatesAndSelectsOnlyAuthenticatedTarget() async throws {
+        let binding = AndroidAgentBindingPreference.selected()
+        AndroidAgentBindingPreference.set("recovery-A")
+        defer { AndroidAgentBindingPreference.set(binding) }
+        let old = UUID(), replacement = UUID()
+        let radio = VoBLERadioController(io: RadioIOProbe())
+        let hub = VoBLEDeviceHub(radio: radio, pairingStore: MemoryPairings(),
+            knownPeripheral: { $0 == old }, knownRecoveryAgent: { $0 == "recovery-A" })
+        defer { hub.stop() }
+        _ = hub.prepare(peripheralID: old)
+        hub.select(peripheralID: old)
+        hub.start()
+        radio.onDiscovered?(.init(id: replacement, name: "untrusted-name", signal: -40))
+        let candidate = try XCTUnwrap(hub.sessions[replacement])
+        let queued = UUID()
+        radio.onDiscovered?(.init(id: queued, name: "another-untrusted-name", signal: -35))
+        XCTAssertNil(hub.sessions[queued])
+        XCTAssertEqual(hub.selectedPeripheralID, old, "advertisement must not replace a trusted mapping")
+        // Crypto rejection is exercised by the production worker smoke tests.
+        // This test drives the real Hub's post-authenticated routing boundary.
+        authenticate(candidate.central, as: "recovery-A")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(hub.selectedPeripheralID, replacement)
+        XCTAssertNil(hub.sessions[queued], "queued recovery probe must not displace a newly authenticated peer")
+        XCTAssertEqual(hub.sessions[old]?.central.state, .stopped)
+        let unrelated = UUID()
+        radio.onDiscovered?(.init(id: unrelated, name: "same-name", signal: -30))
+        XCTAssertNil(hub.sessions[unrelated], "a ready target must not probe arbitrary nearby devices")
+    }
+
+    func testIncomingBluetoothBadgeUsesPushedDeviceInsteadOfSelectedDevice() {
+        let mode = ConnectionModePreference.selected(), binding = AndroidAgentBindingPreference.selected()
+        ConnectionModePreference.set(.bluetooth); AndroidAgentBindingPreference.set("badge-A")
+        defer { ConnectionModePreference.set(mode); AndroidAgentBindingPreference.set(binding) }
+        let hub = VoBLEDeviceHub(radio: VoBLERadioController(io: RadioIOProbe()), pairingStore: MemoryPairings())
+        let a = hub.prepare(peripheralID: UUID()), b = hub.prepare(peripheralID: UUID())
+        let model = AppModel(audioController: AudioSessionController(toneOutput: FixtureToneOutput()),
+            bluetoothHub: hub, callKitController: CallKitController(observesSystemCallbacks: false))
+        defer { model.stop() }
+        authenticate(a.central, as: "badge-A")
+        XCTAssertTrue(model.callConnectionIsReady)
+        let push = IncomingVoIPCall(bluetoothCallID: "badge-call", uuid: UUID(), generation: 1,
+                                   number: nil, agentID: "badge-B")
+        model.callKitDidReceiveIncoming(push)
+        XCTAssertFalse(model.callConnectionIsReady, "A being online cannot mark incoming B online")
+        authenticate(b.central, as: "badge-B")
+        XCTAssertTrue(model.callConnectionIsReady, "Authenticated BLE must count without WLAN or Relay heartbeat")
+        b.central.stop()
+        XCTAssertFalse(model.callConnectionIsReady)
+    }
+
+    func testColdSelectedPeerIsRetriedWhenRadioBecomesPoweredOn() {
+        let id = UUID(), other = UUID(), io = RadioIOProbe()
+        io.poweredOn = false
+        let radio = VoBLERadioController(io: io)
+        let hub = VoBLEDeviceHub(radio: radio, pairingStore: MemoryPairings(), knownPeripheral: { $0 == id })
+        defer { hub.stop() }
+        _ = hub.prepare(peripheralID: id)
+        hub.select(peripheralID: id)
+        hub.start()
+        XCTAssertTrue(io.retrieved.isEmpty, "Do not attach a phantom connecting session while radio is unknown")
+        io.poweredOn = true
+        radio.onPoweredOn?()
+        XCTAssertTrue(io.retrieved.contains(id), "Retry cached target immediately, without waiting for an advertisement or 10s timer")
+        XCTAssertFalse(io.retrieved.contains(other))
+        hub.stop()
+        io.retrieved.removeAll()
+        radio.onPoweredOn?()
+        XCTAssertTrue(io.retrieved.isEmpty, "A late radio callback must not resurrect a stopped hub")
+    }
+
+    func testIssue20CleanDisconnectMustReleaseHandshakeQueue() async throws {
+        try await verifyHandshakeDisconnect(error: nil)
+    }
+    func testIssue20FailedThenScanningMustReleaseHandshakeQueue() async throws {
+        try await verifyHandshakeDisconnect(error: "temporary disconnect")
+    }
+    private func verifyHandshakeDisconnect(error: String?) async throws {
+        let a = UUID(), b = UUID()
+        let radio = VoBLERadioController(io: RadioIOProbe())
+        let hub = VoBLEDeviceHub(radio: radio, pairingStore: MemoryPairings(), knownPeripheral: { $0 == a || $0 == b })
+        defer { hub.stop() }
+        hub.start()
+        radio.onDiscovered?(.init(id: a, name: "A", signal: -40))
+        let first = try XCTUnwrap(hub.sessions[a])
+        first.central.apply(.discovered(a))
+        first.central.apply(.connected)
+        first.central.apply(.characteristicsReady)
+        try await Task.sleep(for: .milliseconds(50))
+        // Queue B while A owns the handshake. No CBPeripheral hardware is required.
+        radio.onDiscovered?(.init(id: b, name: "B", signal: -40))
+        XCTAssertNil(hub.sessions[b])
+        // Same reducer sequence used by handleDisconnect + restoreOrScan.
+        first.central.apply(.disconnected(error))
+        if error != nil { first.central.apply(.bluetoothPoweredOn) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(first.central.state, .scanning)
+        // A's delayed UI state must not re-acquire or release B's handshake.
+        radio.onDiscovered?(.init(id: a, name: "A", signal: -40))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(hub.sessions[b], "A disconnected during authentication: shared handshake must release so B can recover")
+    }
+
+    func testHandshakeDoesNotReleaseOnInitialScanningOrOldUIEvent() async throws {
+        let ids = [UUID(), UUID(), UUID()]
+        let radio = VoBLERadioController(io: RadioIOProbe())
+        let hub = VoBLEDeviceHub(radio: radio, pairingStore: MemoryPairings(), knownPeripheral: { ids.contains($0) })
+        defer { hub.stop() }
+        hub.start()
+        for id in ids { radio.onDiscovered?(.init(id: id, name: "fixture", signal: -40)) }
+        XCTAssertNil(hub.sessions[ids[1]], "initial scanning must not release A's pending attempt")
+        let a = try XCTUnwrap(hub.sessions[ids[0]])
+        a.central.apply(.authenticationFailed("failed"))
+        a.central.apply(.bluetoothPoweredOn)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(hub.sessions[ids[1]])
+        a.central.apply(.disconnected(nil))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(hub.sessions[ids[2]], "an event from A cannot release B's ownership")
+    }
+
+    func testHandshakeDeadlinesCoverDiscoveryAndAuthenticationButNotUserConfirmation() {
+        for state in [VoBLEConnectionState.connected, .authenticating] {
+            XCTAssertFalse(VoBLEConnectionTimeoutPolicy.shouldExpire(state: state, enabled: true, elapsed: 19))
+            XCTAssertTrue(VoBLEConnectionTimeoutPolicy.shouldExpire(state: state, enabled: true, elapsed: 20))
+            XCTAssertFalse(VoBLEConnectionTimeoutPolicy.shouldExpire(state: state, enabled: true,
+                elapsed: 120, awaitingConfirmation: true))
+            XCTAssertFalse(VoBLEConnectionTimeoutPolicy.shouldExpire(state: state, enabled: true,
+                elapsed: 120, isBackground: true))
+        }
+        XCTAssertFalse(VoBLEConnectionTimeoutPolicy.shouldExpire(state: .connecting, enabled: true,
+            elapsed: 29, systemReconnecting: true))
+        XCTAssertTrue(VoBLEConnectionTimeoutPolicy.shouldExpire(state: .connecting, enabled: true,
+            elapsed: 30, systemReconnecting: true))
+    }
+
     func testDialPadClearsAcceptedNumber() async throws {
         try await verifyDialPadInput(initial: "10086", expected: "")
     }
@@ -518,6 +817,7 @@ private final class RadioIOProbe: VoBLERadioIO {
     var poweredOn = true
     var cancelled: [UUID] = []
     var connected: [UUID] = []
+    var retrieved: [UUID] = []
     var scans = 0
     var stops = 0
     func start(delegate: any CBCentralManagerDelegate) {}
@@ -525,5 +825,5 @@ private final class RadioIOProbe: VoBLERadioIO {
     func stopScan() { stops += 1 }
     func connect(_ id: UUID) { connected.append(id) }
     func cancel(_ id: UUID) { cancelled.append(id) }
-    func peripheral(_ id: UUID) -> CBPeripheral? { nil }
+    func peripheral(_ id: UUID) -> CBPeripheral? { retrieved.append(id); return nil }
 }

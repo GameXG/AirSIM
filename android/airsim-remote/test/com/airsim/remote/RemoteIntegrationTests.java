@@ -74,8 +74,10 @@ public final class RemoteIntegrationTests {
                     "https://relay.example.com/", cloudSecret);
             String cloudVowlan = PairingCrypto.base64URL(PairingCrypto.randomSecret());
             try (FakeHost cloudHost = new FakeHost("127.0.0.1", "654321", cloudVowlan)) {
-                RemoteHost cloudPaired = PairingClient.pairManual("127.0.0.1",
-                        cloudHost.port(), "654321", cloudVowlan, cloudRegistration);
+                PairingClient.PairingResult result = PairingClient.pairManualResult(
+                        "127.0.0.1", cloudHost.port(), "654321", cloudVowlan,
+                        cloudRegistration, true);
+                RemoteHost cloudPaired = result.host;
                 if (!cloudPaired.cloudLinked || !cloudPaired.hasRelay()) {
                     throw new AssertionError("cloud takeover did not link the client identity");
                 }
@@ -90,6 +92,26 @@ public final class RemoteIntegrationTests {
                 }
                 if (!"android".equals(cloudHost.lastRegistration.optString("client_platform"))) {
                     throw new AssertionError("host did not receive the Android client marker");
+                }
+                if (result.e2eKey == null || result.e2eKey.length != 32
+                        || !result.registrationConfirmed) {
+                    throw new AssertionError("E2E key was not negotiated or confirmed");
+                }
+                if (!E2ESMS.base64URL(result.e2eKey).equals(
+                        cloudHost.lastRegistration.optString("e2e_key"))) {
+                    throw new AssertionError("host did not receive the sealed E2E key");
+                }
+            }
+            String plainVowlan = PairingCrypto.base64URL(PairingCrypto.randomSecret());
+            try (FakeHost plainHost = new FakeHost("127.0.0.1", 0, "654322", plainVowlan)) {
+                PairingClient.PairingResult result = PairingClient.pairManualResult(
+                        "127.0.0.1", plainHost.port(), "654322", plainVowlan,
+                        cloudRegistration, false);
+                if (result.e2eKey != null || !result.registrationConfirmed) {
+                    throw new AssertionError("a non-E2E pairing negotiated a key");
+                }
+                if (plainHost.lastRegistration.has("e2e_key")) {
+                    throw new AssertionError("non-E2E pairing sent a key");
                 }
             }
             System.out.println("AirSIM remote integration tests passed");
@@ -248,7 +270,8 @@ public final class RemoteIntegrationTests {
                         .put("session_id", sessionId)
                         .put("server_public_key", PairingCrypto.base64URL(keys.publicRaw))
                         .put("expires_at", System.currentTimeMillis() + 120_000L)
-                        .put("server_time", System.currentTimeMillis()).toString());
+                        .put("server_time", System.currentTimeMillis())
+                        .put("capabilities", new JSONObject().put("e2e_sms", 1)).toString());
                 return;
             }
             if ("/pair/v1/claim".equals(path)) {
@@ -277,10 +300,16 @@ public final class RemoteIntegrationTests {
                 String proof = VoWLANAuth.sign(secretBytes,
                         "AIRSIM-DIRECT1\n" + sessionId + "\n" + clientKey + "\n" + AGENT
                                 + "\n" + port() + "\n" + pcmPort());
+                String digest = java.util.HexFormat.of().formatHex(
+                        java.security.MessageDigest.getInstance("SHA-256").digest(plaintext));
+                String registrationProof = VoWLANAuth.sign(secretBytes,
+                        "AIRSIM-PAIR-ACK1\n" + sessionId + "\n" + clientKey + "\n" + AGENT
+                                + "\n" + digest);
                 JSONObject response = new JSONObject()
                         .put("configured", true).put("agent_id", AGENT)
                         .put("control_port", port()).put("pcm_port", pcmPort())
-                        .put("route_proof", proof);
+                        .put("route_proof", proof)
+                        .put("registration_proof", registrationProof);
                 if ("android".equals(registration.optString("client_platform", ""))) {
                     response.put("cloud_takeover", true);
                 }

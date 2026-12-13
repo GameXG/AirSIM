@@ -23,6 +23,8 @@ public final class RemoteHost {
     /** True when pairing confirmed that the host publishes under this client's
      * own cloud identity (or a legacy pairing shared one). */
     public boolean cloudLinked;
+    /** Selected SIM account for dial/SMS; empty follows the host default. */
+    public String simAccount = "";
     public String connectionMode = "auto";
     public long clockOffsetSeconds;
     public long lastSeen;
@@ -99,6 +101,7 @@ public final class RemoteHost {
                 .put("relay_device_id", relayDeviceId == null ? "" : relayDeviceId)
                 .put("relay_device_secret", relayDeviceSecret == null ? "" : relayDeviceSecret)
                 .put("cloud_linked", cloudLinked)
+                .put("sim_account", simAccount == null ? "" : simAccount)
                 .put("connection_mode", connectionMode == null ? "auto" : connectionMode)
                 .put("clock_offset_s", clockOffsetSeconds)
                 .put("last_seen", lastSeen)
@@ -119,6 +122,7 @@ public final class RemoteHost {
         // Older records predate client-owned identities; their presence of a
         // shared Relay credential is the only signal we have.
         result.cloudLinked = value.optBoolean("cloud_linked", !result.relayUrl.isEmpty());
+        result.simAccount = value.optString("sim_account", "");
         result.connectionMode = value.optString("connection_mode", "auto");
         result.clockOffsetSeconds = value.optLong("clock_offset_s", 0);
         result.lastSeen = value.optLong("last_seen", 0);

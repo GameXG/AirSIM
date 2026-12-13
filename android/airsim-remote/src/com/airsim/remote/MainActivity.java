@@ -18,10 +18,12 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.time.Instant;
@@ -67,6 +69,8 @@ public final class MainActivity extends Activity {
     private LinearLayout threadsContainer;
     private LinearLayout devicesContainer;
     private LinearLayout settingsPermissions;
+    private LinearLayout simSelector;
+    private String lastSimSignature = "";
     private EditText relayUrlInput;
     private TextView relayStatus;
     private TextView relaySelfTest;
@@ -167,6 +171,8 @@ public final class MainActivity extends Activity {
         threadsContainer = null;
         devicesContainer = null;
         settingsPermissions = null;
+        simSelector = null;
+        lastSimSignature = "";
         relayUrlInput = null;
         relayStatus = null;
         relaySelfTest = null;
@@ -231,6 +237,13 @@ public final class MainActivity extends Activity {
         dial.addView(Ui.overline(this, "拨号"));
         dialNumber = Ui.input(this, "输入电话号码", android.text.InputType.TYPE_CLASS_PHONE);
         dial.addView(dialNumber, Ui.top(this, 8));
+        dial.addView(Ui.overline(this, "通话卡"), Ui.top(this, 10));
+        HorizontalScrollView simScroll = new HorizontalScrollView(this);
+        simScroll.setHorizontalScrollBarEnabled(false);
+        simSelector = new LinearLayout(this);
+        simSelector.setOrientation(LinearLayout.HORIZONTAL);
+        simScroll.addView(simSelector);
+        dial.addView(simScroll, Ui.top(this, 4));
         dialButton = Ui.primaryButton(this, "通过安卓手机拨号", Ui.BLUE);
         dialButton.setOnClickListener(ignored -> startDial());
         dial.addView(dialButton, Ui.top(this, 12));
@@ -356,6 +369,7 @@ public final class MainActivity extends Activity {
 
     private void refreshCalls() {
         if (callsStatus == null) return;
+        refreshSimSelector();
         RemoteHost host = hosts.active();
         if (host == null) {
             callsStatus.setText("尚未配对");
@@ -397,6 +411,61 @@ public final class MainActivity extends Activity {
                 }
             }
         }
+    }
+
+    private void refreshSimSelector() {
+        if (simSelector == null) return;
+        RemoteHost host = hosts.active();
+        JSONArray slots = RemoteState.simSlots == null ? new JSONArray() : RemoteState.simSlots;
+        String selected = host == null || host.simAccount == null ? "" : host.simAccount;
+        String signature = (host == null ? "" : host.agentId) + "|" + slots + "|" + selected;
+        if (signature.equals(lastSimSignature)) return;
+        lastSimSignature = signature;
+        simSelector.removeAllViews();
+        simSelector.addView(simButton("默认卡", "", selected.isEmpty()));
+        boolean matched = selected.isEmpty();
+        for (int index = 0; index < slots.length(); index++) {
+            JSONObject slot = slots.optJSONObject(index);
+            if (slot == null) continue;
+            String id = slot.optString("id", "");
+            if (id.isEmpty()) continue;
+            String label = slot.optString("label", "").trim();
+            if (label.isEmpty()) {
+                int slotIndex = slot.optInt("slot_index", -1);
+                label = slotIndex >= 0 ? "SIM " + (slotIndex + 1) : "SIM";
+            }
+            if (id.equals(selected)) matched = true;
+            simSelector.addView(simButton(label, id, id.equals(selected)));
+        }
+        if (!matched && !selected.isEmpty()) {
+            simSelector.addView(Ui.label(this, "原卡不可用", 12, Ui.WARNING, Gravity.START));
+        }
+    }
+
+    private TextView simButton(String label, String id, boolean selected) {
+        TextView button = Ui.secondaryButton(this, label);
+        button.setTextColor(selected ? Ui.ACCENT : Ui.TEXT);
+        button.setOnClickListener(ignored -> setSimAccount(id));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.rightMargin = Ui.dp(this, 8);
+        params.bottomMargin = Ui.dp(this, 4);
+        button.setLayoutParams(params);
+        return button;
+    }
+
+    private void setSimAccount(String id) {
+        RemoteHost host = hosts.active();
+        if (host == null) return;
+        host.simAccount = id == null ? "" : id;
+        hosts.save(host);
+        lastSimSignature = "";
+        refreshCalls();
+        toast(host.simAccount.isEmpty() ? "使用主机默认通话卡" : "已选择通话卡");
+    }
+
+    private static String simLabel(int slotIndex) {
+        return slotIndex >= 0 ? "SIM " + (slotIndex + 1) : "";
     }
 
     private String messageSignature() {
@@ -722,6 +791,24 @@ public final class MainActivity extends Activity {
                                 .append(" · active=")
                                 .append(status.optString("active_agent_id", "none"))
                                 .append('\n');
+                        JSONObject target = null;
+                        JSONArray agents = status.optJSONArray("agents");
+                        if (agents != null) {
+                            for (int index = 0; index < agents.length(); index++) {
+                                JSONObject agent = agents.optJSONObject(index);
+                                if (agent != null && host.agentId.equals(
+                                        agent.optString("agent_id", ""))) {
+                                    target = agent;
+                                    break;
+                                }
+                            }
+                        }
+                        JSONArray slots = target == null ? null : target.optJSONArray("sim_slots");
+                        report.append(slots != null && slots.length() > 0 ? "✓" : "✗")
+                                .append(" SIM 卡槽 · ")
+                                .append(slots == null || slots.length() == 0
+                                        ? "云端未确认" : slots.length() + " 张")
+                                .append('\n');
                     } catch (Exception failure) {
                         report.append("✗ 主机心跳 · ").append(relayMessage(failure)).append('\n');
                     }
@@ -782,14 +869,15 @@ public final class MainActivity extends Activity {
         dialButton.setText("正在拨号…");
         String operationId = UUID.randomUUID().toString().toLowerCase();
         boolean relay = shouldUseRelay(host);
+        String simAccount = host.simAccount == null ? "" : host.simAccount;
         new Thread(() -> {
             String error = "";
             RelayApi.RelayCall relayCall = null;
             try {
                 if (relay) {
-                    relayCall = new RelayApi(host).dial(host.agentId, number);
+                    relayCall = new RelayApi(host).dial(host.agentId, number, simAccount);
                 } else {
-                    new AirSIMApi(host).dial(number, operationId, "");
+                    new AirSIMApi(host).dial(number, operationId, simAccount);
                 }
             } catch (Exception failure) {
                 error = failure.getMessage() == null ? "拨号失败" : failure.getMessage();
@@ -938,11 +1026,14 @@ public final class MainActivity extends Activity {
     }
 
     private String activeStateText(RemoteState.ActiveCall active) {
-        if (active.ringing()) return "安卓手机正在响铃，可直接接听或拒接";
-        if (active.dialing()) return "正在呼叫安卓运营商网络";
-        if ("held".equals(active.state)) return "通话保持中";
-        if (active.active()) return "双向音频通话中";
-        return active.state;
+        String text;
+        if (active.ringing()) text = "安卓手机正在响铃，可直接接听或拒接";
+        else if (active.dialing()) text = "正在呼叫安卓运营商网络";
+        else if ("held".equals(active.state)) text = "通话保持中";
+        else if (active.active()) text = "双向音频通话中";
+        else text = active.state;
+        String slot = simLabel(active.slotIndex);
+        return slot.isEmpty() ? text : text + " · " + slot;
     }
 
     private static String formatTime(String iso) {
@@ -960,7 +1051,7 @@ public final class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "0.1.3";
+            return "0.2.0";
         }
     }
 

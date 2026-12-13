@@ -1381,6 +1381,7 @@ async function receiveCall(request, env) {
     generation,
     number: stringValue(call.number),
     caller_name: stringValue(call.caller_name),
+    slot_index: Number.isInteger(call.slot_index) ? call.slot_index : -1,
     issued_at: call.issued_at,
     expires_at: call.expires_at,
     ...(mediaReady ? { call_secret: call.call_secret, media_url: mediaURL } : {}),
@@ -1597,7 +1598,19 @@ async function receiveSMS(request, env) {
   }
   await bestEffortWriteRelayState(env, dedupeKey, "1", 7 * 24 * 60 * 60);
 
-  if (!encrypted) {
+  if (encrypted) {
+    // The Android remote client is the iPhone equivalent and may hold the
+    // same E2E key. Deliver only the sealed envelope, never any cleartext
+    // fields supplied alongside it.
+    await enqueueClientEvent(env, authenticated.device.device_id, {
+      event: "incoming_sms",
+      event_key: `sms:${stringValue(message.agent_id)}:${message.delivery_id}`,
+      delivery_id: message.delivery_id,
+      agent_id: stringValue(message.agent_id),
+      timestamp: deliveryTimestamp,
+      e2e: envelope,
+    });
+  } else {
     await enqueueClientEvent(env, authenticated.device.device_id, {
       event: "incoming_sms",
       event_key: `sms:${stringValue(message.agent_id)}:${message.delivery_id}`,
@@ -1614,7 +1627,7 @@ async function receiveSMS(request, env) {
       type: "sms", device_id: authenticated.device.device_id, status: "delivered",
       channel: "android_client", environment: authenticated.device.environment,
     });
-    return jsonResponse(202, { pushed: false, client_event: !encrypted });
+    return jsonResponse(202, { pushed: false, client_event: true });
   }
 
   const payload = encryptedPayload || fittedSMSPayload(message.content, (content, truncated) => ({

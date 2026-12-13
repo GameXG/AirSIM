@@ -6,14 +6,17 @@ connectedDevice foreground-service types; full-screen incoming calls fall back t
 actionable heads-up notification when Android 14 withholds the special access; API 31+
 uses Notification.CallStyle; Settings shows an Android 14 compatibility card. One APK
 supports Android 10–14 with targetSdk 35. Details: docs/android-14-support.md. A separate
-experimental android/airsim-remote client builds AirSIM.apk (0.1.3) and behaves like the
+experimental android/airsim-remote client builds AirSIM.apk (0.2.0) and behaves like the
 iPhone client over VoWLAN or a self-hosted/Cloudflare Relay against another Android host
 (calls, SMS, PCM audio), with automatic/LAN/Relay mode switching. The client owns its own
 Relay URL and device identity, registers directly, and takes over the host's single cloud
 registration during pairing; this is mutually exclusive with the iPhone cloud client, which
-must be re-paired to restore. It needs the new Worker `/v1/client/events` queue,
-tokenless Android registration, and `client_platform=android` validation; Android does not
-use APNs and still relies on a foreground polling service. This source change was not
+must be re-paired to restore. It negotiates E2E SMS keys in the sealed pairing claim after
+verifying the registration proof, decrypts Relay envelopes, selects the host SIM, and checks
+the cloud SIM roster. It needs the Worker `/v1/client/events` queue (including encrypted
+envelopes), tokenless Android registration, `client_platform=android` validation and the
+`e2e_sms` capability; Android does not use APNs and still relies on a foreground polling
+service. Upstream kai-wu-cortex/AirSIM develop (0.9.10, iOS 217 / Android 156) is merged. This source change was not
 installed, released, or deployed; operator calls, lock-screen full screen, dual-SIM SMS,
 and OEM two-way audio still need physical acceptance.
 

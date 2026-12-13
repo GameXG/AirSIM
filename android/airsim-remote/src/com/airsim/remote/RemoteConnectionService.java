@@ -182,6 +182,39 @@ public final class RemoteConnectionService extends Service {
         sleep(3_000);
     }
 
+    private void refreshRelayStatus(RemoteHost host) {
+        try {
+            JSONObject status = RelayApi.status(host.relayUrl, host.relayDeviceId,
+                    host.relayDeviceSecret);
+            JSONArray agents = status.optJSONArray("agents");
+            if (agents == null) return;
+            JSONObject selected = null;
+            for (int index = 0; index < agents.length(); index++) {
+                JSONObject agent = agents.optJSONObject(index);
+                if (agent != null && host.agentId.equals(agent.optString("agent_id", ""))) {
+                    selected = agent;
+                    break;
+                }
+            }
+            if (selected == null) {
+                String activeID = status.optString("active_agent_id", "");
+                for (int index = 0; index < agents.length(); index++) {
+                    JSONObject agent = agents.optJSONObject(index);
+                    if (agent != null && activeID.equals(agent.optString("agent_id", ""))) {
+                        selected = agent;
+                        break;
+                    }
+                }
+            }
+            if (selected != null) {
+                JSONArray slots = selected.optJSONArray("sim_slots");
+                if (slots != null) RemoteState.simSlots = slots;
+            }
+        } catch (Exception ignored) {
+            // SIM discovery is advisory; calls and events must keep flowing.
+        }
+    }
+
     private boolean relayReady(RemoteHost host) {
         return CloudRelayStore.isHostCurrent(this, host);
     }
@@ -199,9 +232,15 @@ public final class RemoteConnectionService extends Service {
         }
         RelayApi relay = new RelayApi(host);
         long cursor = 0;
+        long lastStatus = 0;
         RemoteState.setRelayOnline(host, "Relay 在线");
         updateStatus("AirSIM Relay 已连接", host.displayName() + " · 公网中继");
         while (running && host.agentId.equals(hosts.activeId())) {
+            long now = System.currentTimeMillis();
+            if (now - lastStatus > 30_000) {
+                refreshRelayStatus(host);
+                lastStatus = now;
+            }
             RelayApi.EventBatch batch;
             try {
                 batch = relay.events(cursor);
@@ -259,10 +298,53 @@ public final class RemoteConnectionService extends Service {
                 updateStatus("AirSIM Relay 通话", current.title());
             }
         } else if ("incoming_sms".equals(type)) {
-            JSONArray one = new JSONArray().put(event);
+            JSONObject normalized = normalizeIncomingSms(host, event);
+            if (normalized == null) return;
+            JSONArray one = new JSONArray().put(normalized);
             List<JSONObject> added = messages.mergeIncoming(one);
             for (JSONObject message : added) CallNotifier.showMessage(this, host, message);
         }
+    }
+
+    /**
+     * Decrypts an E2E SMS event, rejects plaintext from an agent that has a
+     * key, and never stores an unauthenticated body.
+     */
+    private JSONObject normalizeIncomingSms(RemoteHost host, JSONObject event) {
+        String agentId = event.optString("agent_id", host == null ? "" : host.agentId);
+        String deliveryId = event.optString("delivery_id", "");
+        ClientE2EKeyStore store = new ClientE2EKeyStore(this);
+        List<ClientE2EKeyStore.Record> keys = store.records(agentId);
+        boolean encrypted = event.has("e2e");
+        if (!encrypted) {
+            if (!keys.isEmpty()) {
+                CallNotifier.showWarning(this, "已忽略未加密短信",
+                        "这台安卓主机使用加密短信；请更新两端后重新配对。");
+                return null;
+            }
+            return event;
+        }
+        JSONObject envelope = event.optJSONObject("e2e");
+        for (ClientE2EKeyStore.Record record : keys) {
+            try {
+                E2ESMS.Plaintext sms = E2ESMS.open(envelope, record.key, record.deviceId,
+                        agentId, deliveryId);
+                return new JSONObject()
+                        .put("delivery_id", deliveryId)
+                        .put("agent_id", agentId)
+                        .put("sender", sms.sender == null || sms.sender.isBlank()
+                                ? "未知号码" : sms.sender)
+                        .put("content", sms.content)
+                        .put("timestamp", sms.timestamp)
+                        .put("sim_slot", sms.simSlot)
+                        .put("content_truncated", sms.truncated);
+            } catch (Exception ignored) {
+                // Try the short key history before refusing the message.
+            }
+        }
+        CallNotifier.showWarning(this, "加密短信无法解密",
+                "这条加密短信暂时无法解密。请更新两端后在同一 Wi-Fi 下重新配对。");
+        return null;
     }
 
     private static long parseInstant(String value) {

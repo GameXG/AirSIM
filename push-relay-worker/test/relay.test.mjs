@@ -2014,6 +2014,38 @@ test("encrypted SMS reaches iPhone without any plaintext", async () => {
   });
 });
 
+test("encrypted SMS envelope reaches the Android client queue without cleartext", async () => {
+  const env = testEnvironment();
+  env.COMMANDS = new MemoryCommandNamespace();
+  await worker.fetch(post("/v1/devices/register", androidClientRegistration), env);
+  const response = await worker.fetch(post("/v1/events/sms", {
+    event: "incoming_sms",
+    device_id: androidClientRegistration.device_id,
+    device_secret: androidClientRegistration.device_secret,
+    agent_id: "android-A",
+    delivery_id: "android-e2e-1",
+    timestamp: new Date().toISOString(),
+    e2e: ENVELOPE,
+    sender: "forged-sender",
+    content: "forged-content",
+    sim_slot: "SIM 2",
+  }), env);
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), { pushed: false, client_event: true });
+  const events = await worker.fetch(post("/v1/client/events", {
+    device_id: androidClientRegistration.device_id,
+    device_secret: androidClientRegistration.device_secret,
+    after: 0,
+  }), env);
+  const body = await events.json();
+  const event = body.events.find((item) => item.delivery_id === "android-e2e-1");
+  assert.ok(event);
+  assert.deepEqual(event.e2e, ENVELOPE);
+  for (const key of ["sender", "content", "code", "sim_slot", "content_truncated"]) {
+    assert.equal(key in event, false, `${key} must not be queued in cleartext`);
+  }
+});
+
 test("encrypted SMS needs no plaintext fields", async () => {
   await withCapturedPushes(async (sms, pushes) => {
     const response = await sms({ e2e: ENVELOPE });

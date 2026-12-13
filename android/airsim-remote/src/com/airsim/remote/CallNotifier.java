@@ -21,6 +21,7 @@ public final class CallNotifier {
     public static final String STATUS_CHANNEL = "airsim_remote_status_v1";
     public static final String AUDIO_CHANNEL = "airsim_remote_audio_v1";
     public static final int STATUS_ID = 7001;
+    private static final int WARNING_ID = 7301;
     public static final int AUDIO_ID = 7002;
     private static final int CALL_BASE = 7100;
     private static final int MESSAGE_BASE = 7200;
@@ -80,6 +81,23 @@ public final class CallNotifier {
         manager(context).notify(STATUS_ID, notification);
     }
 
+    public static void showWarning(Context context, String title, String detail) {
+        ensureChannels(context);
+        Intent open = new Intent(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent content = PendingIntent.getActivity(context, WARNING_ID, open,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification notification = new Notification.Builder(context, MESSAGE_CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentTitle(title)
+                .setContentText(detail)
+                .setStyle(new Notification.BigTextStyle().bigText(detail))
+                .setContentIntent(content)
+                .setAutoCancel(true)
+                .build();
+        manager(context).notify(WARNING_ID, notification);
+    }
+
     public static void showIncoming(Context context, RemoteHost host,
                                     RemoteState.ActiveCall call) {
         if (host == null || call == null) return;
@@ -107,10 +125,13 @@ public final class CallNotifier {
                 requestCode(call.id, 3), rejectIntent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         String name = call.title();
+        String incomingLine = call.slotIndex >= 0
+                ? "AirSIM 远程来电 · SIM " + (call.slotIndex + 1)
+                : "AirSIM 远程来电";
         Notification.Builder builder = new Notification.Builder(context, CALL_CHANNEL)
                 .setSmallIcon(android.R.drawable.sym_action_call)
                 .setContentTitle(name)
-                .setContentText("AirSIM 远程来电")
+                .setContentText(incomingLine)
                 .setContentIntent(content)
                 .setCategory(Notification.CATEGORY_CALL)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)

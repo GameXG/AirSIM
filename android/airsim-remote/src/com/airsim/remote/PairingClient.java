@@ -43,6 +43,24 @@ public final class PairingClient {
         byte[] serverPublicKey;
         long expiresAtMillis;
         long serverTimeMillis;
+        boolean e2eSms;
+    }
+
+    /** Result of a pairing, including the E2E SMS key sent in the sealed claim. */
+    public static final class PairingResult {
+        public final RemoteHost host;
+        public final byte[] e2eKey;
+        /** The host signed the exact sealed registration bytes. */
+        public final boolean registrationConfirmed;
+        public final boolean cloudPairing;
+
+        PairingResult(RemoteHost host, byte[] e2eKey, boolean registrationConfirmed,
+                      boolean cloudPairing) {
+            this.host = host;
+            this.e2eKey = e2eKey;
+            this.registrationConfirmed = registrationConfirmed;
+            this.cloudPairing = cloudPairing;
+        }
     }
 
     private PairingClient() {}
@@ -59,8 +77,14 @@ public final class PairingClient {
      */
     public static RemoteHost pairManual(String host, int port, String code, String secret,
                                         JSONObject cloudRegistration) throws Exception {
+        return pairManualResult(host, port, code, secret, cloudRegistration, false).host;
+    }
+
+    public static PairingResult pairManualResult(String host, int port, String code,
+                                                 String secret, JSONObject cloudRegistration,
+                                                 boolean offerE2E) throws Exception {
         SessionInfo info = fetchInfo(host, port);
-        return pair(host, port, info, code, secret, cloudRegistration);
+        return pair(host, port, info, code, secret, cloudRegistration, offerE2E);
     }
 
     public static RemoteHost pairDiscovered(Discovery discovery, String code, String secret)
@@ -70,6 +94,13 @@ public final class PairingClient {
 
     public static RemoteHost pairDiscovered(Discovery discovery, String code, String secret,
                                             JSONObject cloudRegistration) throws Exception {
+        return pairDiscoveredResult(discovery, code, secret, cloudRegistration, false).host;
+    }
+
+    public static PairingResult pairDiscoveredResult(Discovery discovery, String code,
+                                                     String secret,
+                                                     JSONObject cloudRegistration,
+                                                     boolean offerE2E) throws Exception {
         long now = System.currentTimeMillis();
         if (discovery.expiresAtMillis > 0 && discovery.expiresAtMillis < now - 300_000L) {
             throw new IOException("配对窗口已过期，请在安卓端重新打开配对");
@@ -82,12 +113,14 @@ public final class PairingClient {
                 && !discovery.sessionId.equals(info.sessionId)) {
             throw new IOException("配对会话已变化，请重新扫描");
         }
-        return pair(discovery.host, discovery.port, info, code, secret, cloudRegistration);
+        return pair(discovery.host, discovery.port, info, code, secret, cloudRegistration,
+                offerE2E);
     }
 
-    private static RemoteHost pair(String host, int port, SessionInfo info,
-                                   String code, String secret,
-                                   JSONObject cloudRegistration) throws Exception {
+    private static PairingResult pair(String host, int port, SessionInfo info,
+                                      String code, String secret,
+                                      JSONObject cloudRegistration, boolean offerE2E)
+            throws Exception {
         if (code == null || !code.matches("[0-9]{6}")) {
             throw new IllegalArgumentException("请输入 6 位配对码");
         }
@@ -113,10 +146,17 @@ public final class PairingClient {
                     .put("local_mode", false)
                     .put("airsim_remote_client", true);
         }
+        // The iPhone equivalent: generate the E2E SMS key only when both the
+        // Relay and this host advertise support. It rides only inside the
+        // sealed claim and never enters the stored cloud registration.
+        byte[] e2eKey = offerE2E && info.e2eSms && cloudRegistration != null
+                ? E2ESMS.newKey() : null;
+        if (e2eKey != null) {
+            registration.put("e2e_key", E2ESMS.base64URL(e2eKey));
+        }
         registration.put("vowlan_secret", secret);
-        byte[] sealed = PairingCrypto.seal(
-                registration.toString().getBytes(StandardCharsets.UTF_8),
-                key, info.sessionId);
+        byte[] registrationBytes = registration.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] sealed = PairingCrypto.seal(registrationBytes, key, info.sessionId);
         JSONObject claim = new JSONObject()
                 .put("version", 1)
                 .put("session_id", info.sessionId)
@@ -149,6 +189,17 @@ public final class PairingClient {
                 + agentId + "\n" + controlPort + "\n" + pcmPort;
         if (!VoWLANAuth.verify(secretBytes, proof, canonical)) {
             throw new IOException("直连网关身份证明无效");
+        }
+        boolean registrationConfirmed = false;
+        String registrationProof = body.optString("registration_proof", "");
+        if (!registrationProof.isEmpty()) {
+            String digest = E2ESMS.sha256Hex(registrationBytes);
+            String acknowledgement = "AIRSIM-PAIR-ACK1\n" + info.sessionId + "\n"
+                    + clientKey + "\n" + agentId + "\n" + digest;
+            if (!VoWLANAuth.verify(secretBytes, registrationProof, acknowledgement)) {
+                throw new IOException("配对注册回执校验失败");
+            }
+            registrationConfirmed = true;
         }
         RemoteHost paired = new RemoteHost(agentId, host, controlPort, pcmPort, secret);
         if (cloudRegistration != null) {
@@ -184,7 +235,8 @@ public final class PairingClient {
             // the host starts its gateway; never throw away a valid pairing.
             paired.lastError = "已配对，健康检查待重试";
         }
-        return paired;
+        return new PairingResult(paired, e2eKey, registrationConfirmed,
+                cloudRegistration != null);
     }
 
     private static SessionInfo fetchInfo(String host, int port) throws Exception {
@@ -209,6 +261,8 @@ public final class PairingClient {
         info.serverPublicKey = publicKey;
         info.expiresAtMillis = body.optLong("expires_at", 0);
         info.serverTimeMillis = body.optLong("server_time", System.currentTimeMillis());
+        JSONObject capabilities = body.optJSONObject("capabilities");
+        info.e2eSms = capabilities != null && capabilities.optInt("e2e_sms", 0) == 1;
         if (info.sessionId.isEmpty() || info.sessionId.length() > 128
                 || info.expiresAtMillis < System.currentTimeMillis() - 300_000L) {
             throw new IOException("配对窗口已过期，请在安卓端重新打开");

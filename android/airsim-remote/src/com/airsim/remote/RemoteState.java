@@ -127,7 +127,7 @@ public final class RemoteState {
                                             boolean missed) {
         if (call == null) return;
         active = new ActiveCall(call.callId, call.callUuid, "incoming", state,
-                call.number, missed, -1, true, call.callUuid, call.generation,
+                call.number, missed, call.slotIndex, true, call.callUuid, call.generation,
                 call.callSecret, call.mediaUrl, call.agentId);
         transport = "relay";
         updatedAt = System.currentTimeMillis();
@@ -136,7 +136,7 @@ public final class RemoteState {
     public static void publishRelayOutgoing(RelayApi.RelayCall call, String state) {
         if (call == null) return;
         active = new ActiveCall(call.callId, call.callUuid, "outgoing", state,
-                call.number, false, -1, true, call.callUuid, call.generation,
+                call.number, false, call.slotIndex, true, call.callUuid, call.generation,
                 call.callSecret, call.mediaUrl, call.agentId);
         transport = "relay";
         updatedAt = System.currentTimeMillis();

@@ -38,7 +38,7 @@ Android AirSIM 主机（Standalone 或 AVF，按客户端身份上报）
 
 云端配对带有 `airsim_remote_client` 与 `client_platform=android` 标记：主机保存客户端自己的 Relay 注册，并据此上报心跳、来电、短信和命令。这与 iPhone 的配对模型一致，因此**主机同一时间只保留一个云端客户端**；Android 客户端接管后，原 iPhone 需要重新配对才能恢复。只勾选「仅本地配对」时，主机不会改写已有 iPhone／Relay 注册，客户端也只能走局域网。
 
-Relay 端需要新版 Worker：`POST /v1/client/events` 为 Android 客户端提供事件队列。主机按客户端身份上报来电／短信／通话状态时不再请求 APNs，只写入该队列；iPhone 身份仍走 APNs。Cloudflare Worker 和 `self-hosted` 入口共用这套代码。
+Relay 端需要新版 Worker：`POST /v1/client/events` 为 Android 客户端提供事件队列。主机按客户端身份上报来电／短信／通话状态时不再请求 APNs，只写入该队列；iPhone 身份仍走 APNs。加密短信的 `e2e` 信封同样写入该队列且不携带明文字段。Cloudflare Worker 和 `self-hosted` 入口共用这套代码。
 
 ## 已实现
 
@@ -51,8 +51,10 @@ Relay 端需要新版 Worker：`POST /v1/client/events` 为 Android 客户端提
 - 短信列表、会话、发送和未读提醒；
 - 前台轮询服务：应用退到后台后继续接收来电和短信；
 - **连接模式**：自动（局域网优先，失败回退 Relay）、仅局域网、仅 Relay；
-- **云端 Relay 设置页**：像 iPhone 一样编辑并保存 `https://` 地址、校验 Relay 服务身份、注册本机 `device_id`／`device_secret`、运行云端连接自检；
+- **云端 Relay 设置页**：像 iPhone 一样编辑并保存 `https://` 地址、校验 Relay 服务身份与 `e2e_sms` 能力、注册本机 `device_id`／`device_secret`、运行云端连接自检；
 - **自有 Relay 身份**：客户端直接注册 Relay，配对时由主机接管该注册；轮询事件队列、发送命令、通话动作和 WSS PCM；
+- **端到端加密短信**：与支持该能力的 Standalone 主机在加密配对中协商独立 E2E key；校验 `registration_proof` 后才保存，Relay 只看到信封，客户端解密并拒绝没有信封的伪造明文；
+- **SIM 选择**：按主机上报的卡槽选择通话卡，拨号／短信携带 `sim_account`，来电与短信显示 SIM 标签；
 - Android 14 前台服务类型、通知权限、全屏来电特殊访问检查和 `Notification.CallStyle`。
 
 ## 构建
@@ -114,11 +116,11 @@ AIRSIM_ANDROID_KEY_PASSWORD='从 Secret Store 注入' \
 - **地址或身份变更需要重新配对**：保存新的 Relay 地址只更新客户端；主机仍持有上次配对的地址和身份，必须在「配对新设备」重新配对后才能走新 Relay。
 - **Relay 事件队列需要新版 Worker**：当前源码新增 `/v1/client/events`、无 APNs token 的 Android 注册和 `client_platform` 校验；旧 Worker 会拒绝注册或返回 404。Cloudflare 和 `self-hosted` 需部署同一版源码。
 - **轮询而非 APNs**：Android 客户端没有 APNs；即使使用 Relay，来电和短信仍依赖前台服务轮询事件队列。OEM 强停、系统省电限制或网络切换可能延迟或中断；没有 FCM 时不能承诺与 iOS 相同的后台唤醒。
-- **加密短信**：Relay 的端到端加密短信只有 iPhone 持有解密密钥；Android 远程客户端目前不接收这类短信，普通明文短信正常。
+- **加密短信需要重新配对**：E2E key 只在云端配对时协商，且只支持 Standalone 主机（AVF Linux Agent 暂不保存密钥）。更换 Relay 地址、仅本地配对后，需要重新云端配对才能建立或恢复加密；缺少密钥或回执时客户端不会保存新密钥。
 - **非默认电话角色**：客户端不是系统拨号器；Android 14 的全屏来电权限需要用户手动授予，未授予时只显示可操作横幅。
 - **主机需要较新的配对分支**：Standalone 主机必须识别 `client_platform=android` 并返回 `cloud_takeover`，AVF 主机必须运行支持无 APNs token Android 注册的 Linux Agent；旧主机不会接管注册，客户端会明确提示更新主机或改用「仅本地配对」。
 - **短信队列是单读者语义**：客户端同步后会向主机确认短信；不支持同一主机同时被 iPhone 与本客户端消费。
-- **未实现云端媒体、早期媒体、通话录音、多 SIM 选择界面**；当前使用主机默认通话／短信卡。
+- **未实现云端早期媒体、通话录音、完整的多主机 SMS 时间线**；当前已支持 SIM 选择和来电／短信 SIM 标签。
 - 未在真实双机、运营商通话、锁屏、OEM 音频路径、Tailscale 或长期后台运行上验收。自动化测试通过不等于真机通话可用。
 
 ## 测试
@@ -138,6 +140,7 @@ JVM 集成测试会在本机启动一个最小 AirSIM 主机，覆盖：
 
 - X25519／HKDF／AES-GCM 配对向量；
 - 云端身份派生（与 iOS 相同的 UUID 算法）、Relay URL 校验和 tokenless 注册载荷；
+- E2E SMS 跨端向量、`registration_proof` 回执和密钥只在校验后保存；
 - 六位码 claim、`cloud_takeover` 接管和端口签名验证；
 - HMAC 健康检查、状态、长轮询路径签名；
 - 拨号回执签名、短信读取和发送确认。

@@ -169,7 +169,12 @@ public final class AirSIMApi {
     }
 
     public JSONObject sendSms(String phone, String message) throws Exception {
+        return sendSms(phone, message, "");
+    }
+
+    public JSONObject sendSms(String phone, String message, String simAccount) throws Exception {
         JSONObject payload = new JSONObject().put("phone", phone).put("message", message);
+        if (simAccount != null && !simAccount.isEmpty()) payload.put("sim_account", simAccount);
         return object(signed("POST", "/api/sms/send",
                 payload.toString().getBytes(StandardCharsets.UTF_8), 80_000));
     }

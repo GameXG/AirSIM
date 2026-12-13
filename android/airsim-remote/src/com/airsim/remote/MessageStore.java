@@ -52,11 +52,20 @@ public final class MessageStore {
             for (int index = 0; index < messages.length(); index++) {
                 JSONObject value = messages.optJSONObject(index);
                 if (value == null) continue;
-                String id = value.optString("delivery_id", "");
-                if (id.isEmpty() || contains(records, id)) continue;
+                String deliveryID = value.optString("delivery_id", "");
+                if (deliveryID.isEmpty()) continue;
+                // Delivery IDs are only unique per Agent and receiving SIM; keep
+                // the source in the local identity so two Android hosts cannot
+                // collapse into one SMS.
+                String agentID = value.optString("agent_id", "");
+                String id = agentID.isEmpty() ? deliveryID : agentID + "|" + deliveryID;
+                if (contains(records, id)
+                        || (!agentID.isEmpty() && containsLegacy(records, deliveryID))) continue;
                 try {
                     JSONObject record = new JSONObject()
                             .put("id", id)
+                            .put("delivery_id", deliveryID)
+                            .put("agent_id", agentID)
                             .put("peer", value.optString("sender", "未知号码"))
                             .put("body", value.optString("content", ""))
                             .put("timestamp", value.optString("timestamp",
@@ -157,6 +166,15 @@ public final class MessageStore {
 
     private static boolean contains(List<JSONObject> records, String id) {
         for (JSONObject record : records) if (id.equals(record.optString("id"))) return true;
+        return false;
+    }
+
+    /** Records written before the agent-scoped identity stored the delivery id alone. */
+    private static boolean containsLegacy(List<JSONObject> records, String deliveryID) {
+        for (JSONObject record : records) {
+            if (record.optString("agent_id", "").isEmpty()
+                    && deliveryID.equals(record.optString("id"))) return true;
+        }
         return false;
     }
 

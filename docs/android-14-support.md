@@ -132,7 +132,8 @@ Android 14 机型、运营商或 OEM 音频均已验收。
 服务承载，锁屏后仍可继续。客户端支持局域网、自动回退和自建／Cloudflare Relay
 三种模式；客户端在设置中拥有自己的 Relay 地址与身份，先直接注册，配对时接管主机
 云端注册（与 iPhone 二选一），并通过新版 Worker 的 `/v1/client/events` 事件队列轮询。
-Android 不使用 APNs，后台唤醒仍依赖前台服务。构建与使用见
+0.2.0 同步上游 0.9.10 后新增 E2E 加密短信、`registration_proof` 校验、SIM 选择和云端
+SIM 自检；Android 不使用 APNs，后台唤醒仍依赖前台服务。构建与使用见
 [Android 远程客户端](../android/airsim-remote/README.md)。
 
 ## 相关文档

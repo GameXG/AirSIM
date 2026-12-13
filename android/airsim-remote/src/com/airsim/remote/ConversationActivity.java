@@ -148,7 +148,10 @@ public final class ConversationActivity extends Activity {
         body.setTextIsSelectable(true);
         body.setMaxWidth(Ui.dp(this, 280));
         bubble.addView(body);
-        TextView time = Ui.label(this, formatTime(value.optString("timestamp", "")), 10,
+        String timestamp = formatTime(value.optString("timestamp", ""));
+        String simSlot = value.optString("sim_slot", "");
+        if (!outgoing && !simSlot.isEmpty()) timestamp = simSlot + " · " + timestamp;
+        TextView time = Ui.label(this, timestamp, 10,
                 outgoing ? 0XAA07101A : Ui.MUTED, Gravity.END);
         bubble.addView(time, Ui.top(this, 3));
         row.addView(bubble);
@@ -167,11 +170,12 @@ public final class ConversationActivity extends Activity {
         send.setText("发送中…");
         boolean relay = "relay".equals(RemoteState.transport)
                 || (CloudRelayStore.isHostCurrent(this, host) && host.relayPreferred());
+        String simAccount = host.simAccount == null ? "" : host.simAccount;
         new Thread(() -> {
             String error = "";
             try {
-                if (relay) new RelayApi(host).sendSms(host.agentId, peer, body);
-                else new AirSIMApi(host).sendSms(peer, body);
+                if (relay) new RelayApi(host).sendSms(host.agentId, peer, body, simAccount);
+                else new AirSIMApi(host).sendSms(peer, body, simAccount);
             } catch (Exception failure) {
                 error = failure.getMessage() == null ? "短信发送失败" : failure.getMessage();
             }

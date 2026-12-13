@@ -151,32 +151,48 @@ public final class PairingActivity extends Activity {
                 ? "正在与安卓手机完成本地加密配对…" : "正在配对并接管主机云端注册…");
         new Thread(() -> {
             String error = "";
-            RemoteHost paired = null;
+            PairingClient.PairingResult result = null;
             try {
+                CloudRelayStore cloud = new CloudRelayStore(this);
+                boolean offerE2E = finalCloudRegistration != null && cloud.supportsE2E();
                 if (finalCloudRegistration != null) {
                     // Relay must know this identity before the host starts
                     // publishing heartbeats and events under it.
-                    new CloudRelayStore(this).register();
+                    cloud.register();
                 }
-                paired = finalTarget == null
-                        ? PairingClient.pairManual(host, port, code, secret,
-                                finalCloudRegistration)
-                        : PairingClient.pairDiscovered(finalTarget, code, secret,
-                                finalCloudRegistration);
+                result = finalTarget == null
+                        ? PairingClient.pairManualResult(host, port, code, secret,
+                                finalCloudRegistration, offerE2E)
+                        : PairingClient.pairDiscoveredResult(finalTarget, code, secret,
+                                finalCloudRegistration, offerE2E);
+                if (result.cloudPairing && result.registrationConfirmed) {
+                    ClientE2EKeyStore keys = new ClientE2EKeyStore(this);
+                    if (result.e2eKey != null) {
+                        keys.save(result.host.agentId, result.e2eKey, cloud.deviceId());
+                    } else {
+                        // Confirmed cloud pairing without a key turns encryption off.
+                        keys.remove(result.host.agentId);
+                    }
+                }
             } catch (Exception failure) {
                 error = failure.getMessage() == null ? "配对失败" : failure.getMessage();
             }
             String finalError = error;
-            RemoteHost finalPaired = paired;
+            PairingClient.PairingResult finalResult = result;
             runOnUiThread(() -> {
                 pairing = false;
                 setBusy(false, finalError.isEmpty() ? "配对成功" : finalError);
-                if (finalPaired != null) {
+                if (finalResult != null) {
                     HostStore store = new HostStore(this);
-                    store.save(finalPaired);
-                    store.setActive(finalPaired.agentId);
+                    store.save(finalResult.host);
+                    store.setActive(finalResult.host.agentId);
                     RemoteConnectionService.start(this);
-                    Toast.makeText(this, "已连接 " + finalPaired.displayName(),
+                    String encryption = finalResult.e2eKey != null && finalResult.registrationConfirmed
+                            ? " · 云端短信已加密"
+                            : finalResult.cloudPairing && finalResult.registrationConfirmed
+                            ? " · 云端短信未加密"
+                            : "";
+                    Toast.makeText(this, "已连接 " + finalResult.host.displayName() + encryption,
                             Toast.LENGTH_SHORT).show();
                     handler.postDelayed(this::finish, 450);
                 }

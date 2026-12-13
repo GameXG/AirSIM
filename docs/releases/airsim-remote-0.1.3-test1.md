@@ -1,5 +1,8 @@
 # AirSIM Android 远程客户端 0.1.3 测试版（自有 Relay 身份）
 
+> 后续版本：`0.2.0` 已同步上游 0.9.10 并加入 E2E 短信与 SIM 选择，见
+> [`airsim-remote-0.2.0-test1.md`](airsim-remote-0.2.0-test1.md)。
+
 日期：2026-12-04。仅构建 `AirSIM.apk`，不随本次发布主机 APK、Worker 或 Linux Agent。
 
 ## 本版修正

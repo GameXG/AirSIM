@@ -46,6 +46,7 @@ public final class RelayApi {
         public String agentId;
         public String direction;
         public String number;
+        public int slotIndex = -1;
 
         public boolean mediaReady() {
             return callUuid != null && !callUuid.isBlank()
@@ -92,6 +93,10 @@ public final class RelayApi {
     }
 
     public RelayCall dial(String agentId, String number) throws Exception {
+        return dial(agentId, number, "");
+    }
+
+    public RelayCall dial(String agentId, String number, String simAccount) throws Exception {
         String commandId = UUID.randomUUID().toString().toLowerCase();
         JSONObject payload = auth()
                 .put("command_id", commandId)
@@ -99,6 +104,7 @@ public final class RelayApi {
                 .put("target_agent_id", agentId)
                 .put("number", number)
                 .put("media_transport", "legacy_pcm");
+        if (simAccount != null && !simAccount.isEmpty()) payload.put("sim_account", simAccount);
         JSONObject response = post("/v1/commands/enqueue", payload, 15_000);
         JSONObject call = response.optJSONObject("call");
         if (call == null) {
@@ -112,6 +118,11 @@ public final class RelayApi {
     }
 
     public String sendSms(String agentId, String number, String message) throws Exception {
+        return sendSms(agentId, number, message, "");
+    }
+
+    public String sendSms(String agentId, String number, String message, String simAccount)
+            throws Exception {
         String commandId = UUID.randomUUID().toString().toLowerCase();
         JSONObject payload = auth()
                 .put("command_id", commandId)
@@ -119,6 +130,7 @@ public final class RelayApi {
                 .put("target_agent_id", agentId)
                 .put("number", number)
                 .put("message", message);
+        if (simAccount != null && !simAccount.isEmpty()) payload.put("sim_account", simAccount);
         post("/v1/commands/enqueue", payload, 15_000);
         return commandId;
     }
@@ -165,6 +177,7 @@ public final class RelayApi {
         result.agentId = call.optString("agent_id", host.agentId);
         result.direction = call.optString("direction", "");
         result.number = call.optString("number", "");
+        result.slotIndex = call.optInt("slot_index", -1);
         return result;
     }
 
@@ -200,14 +213,30 @@ public final class RelayApi {
         return response;
     }
 
-    /** Verifies the service identity before trusting a Relay address. */
-    public static String healthVersion(String baseUrl) throws Exception {
+    public static final class Health {
+        public final String version;
+        public final boolean e2eSms;
+
+        Health(String version, boolean e2eSms) {
+            this.version = version;
+            this.e2eSms = e2eSms;
+        }
+    }
+
+    /** Verifies the service identity and advertised capabilities. */
+    public static Health health(String baseUrl) throws Exception {
         String base = baseUrl.replaceAll("/+$", "");
         JSONObject response = getFrom(base, "/healthz", 8_000);
         if (!"airsim-push-relay".equals(response.optString("service", ""))) {
             throw new RelayException(200, "该地址不是 AirSIM Relay");
         }
-        return response.optString("version", "未知版本");
+        JSONObject capabilities = response.optJSONObject("capabilities");
+        return new Health(response.optString("version", "未知版本"),
+                capabilities != null && capabilities.optInt("e2e_sms", 0) == 1);
+    }
+
+    public static String healthVersion(String baseUrl) throws Exception {
+        return health(baseUrl).version;
     }
 
     public static JSONObject status(String baseUrl, String deviceId, String deviceSecret)

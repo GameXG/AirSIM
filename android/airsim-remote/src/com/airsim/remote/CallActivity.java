@@ -303,9 +303,10 @@ public final class CallActivity extends Activity {
             if (callId.isEmpty() || active.ringing() || active.dialing()) callId = active.id;
         }
         numberView.setText(active.title());
+        String slot = active.slotIndex >= 0 ? " · SIM " + (active.slotIndex + 1) : "";
         if (active.ringing()) {
             phaseTitle.setText("AirSIM 远程来电");
-            phaseDetail.setText("安卓手机正在响铃");
+            phaseDetail.setText("安卓手机正在响铃" + slot);
             incomingActions.setVisibility(View.VISIBLE);
             activeActions.setVisibility(View.GONE);
             audioStatus.setText("接听后建立双向音频");
@@ -320,7 +321,7 @@ public final class CallActivity extends Activity {
             CallNotifier.clearIncoming(this, active.id);
             hangupButton.setText("挂断");
             phaseTitle.setText("AirSIM 通话");
-            phaseDetail.setText("held".equals(active.state) ? "通话保持" : "通话中");
+            phaseDetail.setText(("held".equals(active.state) ? "通话保持" : "通话中") + slot);
             incomingActions.setVisibility(View.GONE);
             activeActions.setVisibility(View.VISIBLE);
             callControls.setVisibility(View.VISIBLE);

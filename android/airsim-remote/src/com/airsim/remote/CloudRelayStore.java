@@ -17,11 +17,12 @@ public final class CloudRelayStore {
     private static final String KEY_LAST_ERROR = "last_error";
     private static final Object LOCK = new Object();
 
+    private final Context context;
     private final SharedPreferences preferences;
 
     public CloudRelayStore(Context context) {
-        preferences = context.getApplicationContext()
-                .getSharedPreferences(FILE, Context.MODE_PRIVATE);
+        this.context = context.getApplicationContext();
+        preferences = this.context.getSharedPreferences(FILE, Context.MODE_PRIVATE);
     }
 
     public String relayUrl() {
@@ -64,11 +65,16 @@ public final class CloudRelayStore {
 
     public void saveUrl(String raw) {
         String normalized = CloudIdentity.normalizeRelayUrl(raw);
+        String previous = relayUrl();
         synchronized (LOCK) {
             preferences.edit()
                     .putString(KEY_URL, normalized)
                     .remove(KEY_LAST_ERROR)
                     .apply();
+        }
+        // E2E SMS keys belong to the Relay they were negotiated through.
+        if (!previous.isEmpty() && !previous.equals(normalized)) {
+            new ClientE2EKeyStore(context).removeAll();
         }
     }
 
@@ -88,6 +94,16 @@ public final class CloudRelayStore {
 
     public String healthVersion() throws Exception {
         return RelayApi.healthVersion(relayUrl());
+    }
+
+    /** False on a missing/old Relay or a transient failure; never offer a key then. */
+    public boolean supportsE2E() {
+        if (!configured()) return false;
+        try {
+            return RelayApi.health(relayUrl()).e2eSms;
+        } catch (Exception unavailable) {
+            return false;
+        }
     }
 
     public JSONObject status() throws Exception {

@@ -1,5 +1,7 @@
 # AirSIM Android 远程客户端 0.2.2 测试版（通话录音）
 
+> 后续正式版：`1.0.0`，见 [`airsim-remote-1.0.0.md`](airsim-remote-1.0.0.md)。
+
 日期：2026-12-14。仅构建 `AirSIM.apk`，不随本次发布主机 APK、Worker 或 Linux Agent。
 
 ## 本版新增

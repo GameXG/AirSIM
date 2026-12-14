@@ -8,7 +8,9 @@
 android/airsim-remote/build/android/AirSIM.apk
 ```
 
-这是未发布的试验性客户端，使用 Debug 证书，不能视为正式 Release。
+当前 `1.0.0` 为 GitHub 直装正式版：release 变体、`debuggable=false`，但沿用现有
+`CN=AirSIM Remote Debug` 签名，让已安装的 0.2.0 能保留数据覆盖升级；它不是
+Google Play／应用商店发布包。
 
 ## 与主机端的关系
 
@@ -161,7 +163,7 @@ AirSIM 远程客户端承载的通话，不能录制任意蜂窝通话的双向�
 - **非默认电话角色**：客户端不是系统拨号器；Android 14 的全屏来电权限需要用户手动授予，未授予时只显示可操作横幅。
 - **主机需要较新的配对分支**：Standalone 主机必须识别 `client_platform=android` 并返回 `cloud_takeover`，AVF 主机必须运行支持无 APNs token Android 注册的 Linux Agent；旧主机不会接管注册，客户端会明确提示更新主机或改用「仅本地配对」。
 - **短信队列是单读者语义**：客户端同步后会向主机确认短信；不支持同一主机同时被 iPhone 与本客户端消费。
-- **更新需要同签名**：测试版使用 `CN=AirSIM Remote Debug`；不同 debug keystore 或正式签名构建不能覆盖安装。已发布的 `0.2.0` 需手动安装一次 `0.2.1` 才有更新器。
+- **更新需要同签名**：1.0.0 沿用 `CN=AirSIM Remote Debug` 签名以兼容 0.2.0 覆盖升级；不同 keystore 或新正式签名构建不能覆盖安装。已发布的 `0.2.0` 需手动安装一次 1.0.0 才有更新器。
 - **未实现云端早期媒体、完整的多主机 SMS 时间线**；当前已支持 SIM 选择和来电／短信 SIM 标签。
 - **录音只覆盖 AirSIM 远程通话**：8 kHz 窄带、分轨 WAV，不能录任意蜂窝通话；未完成真机录音、MediaPlayer 播放和 OEM 音频路径验收，且必须取得通话双方同意。
 - 未在真实双机、运营商通话、锁屏、OEM 音频路径、Tailscale 或长期后台运行上验收。自动化测试通过不等于真机通话可用。

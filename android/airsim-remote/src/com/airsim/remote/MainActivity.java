@@ -1139,7 +1139,7 @@ public final class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "0.2.2";
+            return "1.0.0";
         }
     }
 

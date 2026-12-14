@@ -17,6 +17,7 @@ public final class CallAudioSession {
     public interface Listener {
         void onState(String state);
         void onError(String message);
+        default void onRecording(String state) {}
     }
 
     private static final int SAMPLE_RATE = 8_000;
@@ -25,6 +26,7 @@ public final class CallAudioSession {
     private final Context context;
     private final PcmLink link;
     private final Listener listener;
+    private CallRecorder callRecorder;
     private volatile boolean running;
     private volatile boolean muted;
     private volatile boolean speaker;
@@ -36,9 +38,15 @@ public final class CallAudioSession {
     private Thread playbackThread;
 
     public CallAudioSession(Context context, PcmLink link, Listener listener) {
+        this(context, link, listener, null);
+    }
+
+    public CallAudioSession(Context context, PcmLink link, Listener listener,
+                            CallRecorder callRecorder) {
         this.context = context.getApplicationContext();
         this.link = link;
         this.listener = listener;
+        this.callRecorder = callRecorder;
     }
 
     public synchronized boolean start() {
@@ -51,6 +59,15 @@ public final class CallAudioSession {
         try {
             link.open();
             configureAudio();
+            if (callRecorder != null) {
+                try {
+                    callRecorder.start();
+                } catch (Exception recordingFailure) {
+                    listener.onRecording(recordingFailure.getMessage() == null
+                            ? "录音启动失败" : "录音启动失败：" + recordingFailure.getMessage());
+                    callRecorder = null;
+                }
+            }
             running = true;
             captureThread = new Thread(this::captureLoop, "airsim-remote-uplink");
             playbackThread = new Thread(this::playbackLoop, "airsim-remote-downlink");
@@ -128,7 +145,11 @@ public final class CallAudioSession {
             while (running) {
                 int count = recorder.read(frame, 0, frame.length);
                 if (count <= 0) break;
-                if (muted) continue;
+                if (muted) {
+                    if (this.callRecorder != null) this.callRecorder.writeSilence(true, count);
+                    continue;
+                }
+                if (this.callRecorder != null) this.callRecorder.write(true, frame, count);
                 link.writeFrame(frame, count);
             }
         } catch (Exception error) {
@@ -141,6 +162,7 @@ public final class CallAudioSession {
             while (running) {
                 byte[] frame = link.readFrame();
                 if (frame == null) continue;
+                if (callRecorder != null) callRecorder.write(false, frame, frame.length);
                 player.write(frame, 0, frame.length, AudioTrack.WRITE_BLOCKING);
             }
         } catch (Exception error) {
@@ -167,6 +189,9 @@ public final class CallAudioSession {
 
     public synchronized void stop() {
         running = false;
+        CallRecorder activeRecorder = callRecorder;
+        callRecorder = null;
+        if (activeRecorder != null) activeRecorder.stop();
         link.close();
         if (recorder != null) {
             try {

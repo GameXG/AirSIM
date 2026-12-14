@@ -56,6 +56,8 @@ public final class CallActivity extends Activity {
     private TextView numberView;
     private TextView timerView;
     private TextView audioStatus;
+    private TextView recordingStatus;
+    private TextView recordingButton;
     private LinearLayout incomingActions;
     private LinearLayout activeActions;
     private LinearLayout callControls;
@@ -142,6 +144,17 @@ public final class CallActivity extends Activity {
         content.addView(timerView, Ui.top(this, 9));
         audioStatus = Ui.label(this, "", 12, Ui.MUTED, Gravity.CENTER);
         content.addView(audioStatus, Ui.top(this, 6));
+        recordingStatus = Ui.label(this, "", 12, Ui.WARNING, Gravity.CENTER);
+        recordingStatus.setVisibility(View.GONE);
+        content.addView(recordingStatus, Ui.top(this, 6));
+        recordingButton = Ui.secondaryButton(this, "停止录音");
+        recordingButton.setVisibility(View.GONE);
+        recordingButton.setOnClickListener(ignored -> {
+            CallAudioService.stopRecording();
+            toast("录音已停止");
+            update(new JSONObject());
+        });
+        content.addView(recordingButton, Ui.top(this, 6));
 
         LinearLayout spacer = new LinearLayout(this);
         content.addView(spacer, new LinearLayout.LayoutParams(
@@ -284,6 +297,8 @@ public final class CallActivity extends Activity {
     private void update(JSONObject snapshot) {
         RemoteState.ActiveCall active = RemoteState.active;
         if (active == null) {
+            if (recordingStatus != null) recordingStatus.setVisibility(View.GONE);
+            if (recordingButton != null) recordingButton.setVisibility(View.GONE);
             if (sawActive && !ending) {
                 endAndFinish();
                 return;
@@ -332,6 +347,29 @@ public final class CallActivity extends Activity {
                     : (audioStarted ? "音频不可用" : "正在建立音频…"));
         } else if (active.terminal()) {
             endAndFinish();
+        }
+        updateRecordingIndicator(active);
+    }
+
+    private void updateRecordingIndicator(RemoteState.ActiveCall active) {
+        if (recordingStatus == null || recordingButton == null) return;
+        boolean connected = active != null && !active.ringing() && !active.dialing()
+                && !active.terminal();
+        boolean recording = connected && CallAudioService.isRecording();
+        String state = CallAudioService.recordingState();
+        if (recording) {
+            recordingStatus.setText("● 正在录音");
+            recordingStatus.setTextColor(Ui.WARNING);
+            recordingStatus.setVisibility(View.VISIBLE);
+            recordingButton.setVisibility(View.VISIBLE);
+        } else if (connected && state != null && state.startsWith("录音")) {
+            recordingStatus.setText(state);
+            recordingStatus.setTextColor(Ui.MUTED);
+            recordingStatus.setVisibility(View.VISIBLE);
+            recordingButton.setVisibility(View.GONE);
+        } else {
+            recordingStatus.setVisibility(View.GONE);
+            recordingButton.setVisibility(View.GONE);
         }
     }
 

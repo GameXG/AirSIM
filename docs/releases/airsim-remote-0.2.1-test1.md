@@ -1,5 +1,8 @@
 # AirSIM Android 远程客户端 0.2.1 测试版（应用内更新）
 
+> 后续版本：`0.2.2` 增加默认关闭的分轨通话录音，见
+> [`airsim-remote-0.2.2-test1.md`](airsim-remote-0.2.2-test1.md)。
+
 日期：2026-12-13。仅构建 `AirSIM.apk`，不随本次发布主机 APK、Worker 或 Linux Agent。
 
 ## 本版新增

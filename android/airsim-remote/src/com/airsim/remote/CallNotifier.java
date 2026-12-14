@@ -184,6 +184,7 @@ public final class CallNotifier {
         PendingIntent content = PendingIntent.getActivity(context, AUDIO_ID, screen,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         String text = call == null || call.number.isEmpty() ? "远程通话中" : call.number + " · 远程通话中";
+        if (CallAudioService.isRecording()) text += " · 正在录音";
         Notification.Builder builder = new Notification.Builder(context, AUDIO_CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle("AirSIM 通话")

@@ -5,12 +5,13 @@
 使用 `Notification.CallStyle`，设置页显示 Android 14 兼容检查。同一 APK 支持
 Android 10–14、`targetSdk 35`；实现与验收边界见 `docs/android-14-support.md`。新增独立
 2026-12-13 已合并 `kai-wu-cortex/AirSIM` `develop`（0.9.10，iOS 217 / Android 156）。
-`android/airsim-remote` 试验性远程客户端 `0.2.1 (6)`，输出 `AirSIM.apk`，像 iPhone 端
+`android/airsim-remote` 试验性远程客户端 `0.2.2 (7)`，输出 `AirSIM.apk`，像 iPhone 端
 一样通过 VoWLAN／自建 Relay 使用另一台 Android 主机的通话、短信和 PCM 音频，支持自动、
 仅局域网、仅 Relay 切换；客户端在设置中拥有自己的 Relay 地址与 `device_id`／`device_secret`，
 直接注册后于配对时接管主机云端注册（与 iPhone 二选一，原 iPhone 需重新配对），并新增
 E2E 加密短信、`registration_proof` 校验、SIM 选择和云端 SIM 自检；0.2.1 增加 GitHub
-Releases 检查、`dataSync` 后台下载和系统 `PackageInstaller` 覆盖安装。需要新版 Worker 的
+Releases 检查、`dataSync` 后台下载和系统 `PackageInstaller` 覆盖安装；0.2.2 增加默认关闭
+的分轨通话录音（仅 AirSIM 远程 PCM，本机私有 WAV，不上传）。需要新版 Worker 的
 `/v1/client/events` 队列（含加密信封）、无 APNs token 的 Android 注册和 `e2e_sms` 能力。
 本轮只提交源码和自动化验证，不安装、不发布、不部署 Relay；真机通话、E2E 解密、锁屏全屏、
 双卡短信和 OEM 双向音频仍待验收。

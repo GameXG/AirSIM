@@ -6,7 +6,7 @@ connectedDevice foreground-service types; full-screen incoming calls fall back t
 actionable heads-up notification when Android 14 withholds the special access; API 31+
 uses Notification.CallStyle; Settings shows an Android 14 compatibility card. One APK
 supports Android 10–14 with targetSdk 35. Details: docs/android-14-support.md. A separate
-experimental android/airsim-remote client builds AirSIM.apk (0.2.1) and behaves like the
+experimental android/airsim-remote client builds AirSIM.apk (0.2.2) and behaves like the
 iPhone client over VoWLAN or a self-hosted/Cloudflare Relay against another Android host
 (calls, SMS, PCM audio), with automatic/LAN/Relay mode switching. The client owns its own
 Relay URL and device identity, registers directly, and takes over the host's single cloud
@@ -18,8 +18,10 @@ envelopes), tokenless Android registration, `client_platform=android` validation
 `e2e_sms` capability; Android does not use APNs and still relies on a foreground polling
 service. Version 0.2.1 checks GameXG/AirSIM GitHub Releases, downloads in a dataSync
 foreground service, verifies package/versionCode/signature, and starts the system
-PackageInstaller for an in-place update. Upstream kai-wu-cortex/AirSIM develop (0.9.10,
-iOS 217 / Android 156) is merged. This source change was not
+PackageInstaller for an in-place update. Version 0.2.2 adds default-off, call-bound
+recording of the remote PCM uplink/downlink into app-private WAV files; it does not
+record arbitrary cellular calls and never uploads recordings. Upstream
+kai-wu-cortex/AirSIM develop (0.9.10, iOS 217 / Android 156) is merged. This source change was not
 installed, released, or deployed; operator calls, lock-screen full screen, dual-SIM SMS,
 and OEM two-way audio still need physical acceptance.
 

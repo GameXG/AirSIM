@@ -27,6 +27,8 @@ public final class CallAudioService extends Service {
     private static volatile boolean speaker;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile CallAudioSession session;
+    private volatile CallRecorder recorder;
+    private volatile String recordingState = "未录音";
     private volatile String currentHostId = "";
     private volatile String currentCallId = "";
     private volatile boolean foregroundReady;
@@ -71,6 +73,34 @@ public final class CallAudioService extends Service {
 
     public static String status() {
         return audioState;
+    }
+
+    public static boolean isRecording() {
+        CallAudioService active = instance;
+        return active != null && active.recorder != null && active.recorder.isActive();
+    }
+
+    public static String recordingState() {
+        CallAudioService active = instance;
+        return active == null ? "未录音" : active.recordingState;
+    }
+
+    public static void stopRecording() {
+        CallAudioService active = instance;
+        CallRecorder current = active == null ? null : active.recorder;
+        if (current == null) return;
+        active.recordingState = "正在停止录音";
+        try {
+            active.worker.execute(() -> {
+                current.stop();
+                active.recordingState = "录音已停止";
+                RemoteHost host = active.findHost(active.currentHostId);
+                if (host != null) active.updateNotification(host, active.currentCallId);
+            });
+        } catch (RuntimeException rejected) {
+            current.stop();
+            active.recordingState = "录音已停止";
+        }
     }
 
     public static boolean isMuted() {
@@ -136,16 +166,19 @@ public final class CallAudioService extends Service {
         muted = false;
         speaker = false;
         audioState = "正在连接";
+        recorder = null;
+        recordingState = "未录音";
         updateNotification(host, currentCallId);
         CallAudioSession previous = session;
         if (previous != null) previous.stop();
         String relayUuid = intent.getStringExtra(EXTRA_RELAY_CALL_UUID);
         String relaySecret = intent.getStringExtra(EXTRA_RELAY_SECRET);
         String relayMediaURL = intent.getStringExtra(EXTRA_RELAY_MEDIA_URL);
-        PcmLink link;
-        if (relayUuid != null && !relayUuid.isBlank()
+        boolean relay = relayUuid != null && !relayUuid.isBlank()
                 && relaySecret != null && !relaySecret.isBlank()
-                && relayMediaURL != null && !relayMediaURL.isBlank()) {
+                && relayMediaURL != null && !relayMediaURL.isBlank();
+        PcmLink link;
+        if (relay) {
             RelayApi.RelayCall relayCall = new RelayApi.RelayCall();
             relayCall.callId = currentCallId;
             relayCall.callUuid = relayUuid;
@@ -158,6 +191,24 @@ public final class CallAudioService extends Service {
         } else {
             link = new LocalPcmLink(host);
         }
+        CallRecorder createdRecorder = null;
+        if (CallRecordingPreference.enabled(this)) {
+            RemoteState.ActiveCall activeCall = RemoteState.active;
+            boolean matches = activeCall != null && currentCallId.equals(activeCall.id);
+            createdRecorder = new CallRecorder(this, new CallRecorder.Config(
+                    currentCallId, host.agentId,
+                    matches ? activeCall.number : "",
+                    matches ? activeCall.direction : "",
+                    matches ? activeCall.slotIndex : -1,
+                    relay ? "relay" : "local", System.currentTimeMillis()),
+                    state -> {
+                        recordingState = state;
+                        RemoteHost current = findHost(currentHostId);
+                        if (current != null) updateNotification(current, currentCallId);
+                    });
+            recorder = createdRecorder;
+            recordingState = "准备录音";
+        }
         CallAudioSession created = new CallAudioSession(this, link,
                 new CallAudioSession.Listener() {
                     @Override public void onState(String state) {
@@ -168,7 +219,13 @@ public final class CallAudioService extends Service {
                         audioState = message == null ? "音频不可用" : message;
                         android.util.Log.w("AirSIMRemote", "audio session failed: " + audioState);
                     }
-                });
+
+                    @Override public void onRecording(String state) {
+                        recordingState = state == null ? "录音不可用" : state;
+                        RemoteHost current = findHost(currentHostId);
+                        if (current != null) updateNotification(current, currentCallId);
+                    }
+                }, createdRecorder);
         created.setMuted(muted);
         created.setSpeaker(speaker);
         session = created;
@@ -192,6 +249,8 @@ public final class CallAudioService extends Service {
         CallAudioSession active = session;
         session = null;
         if (active != null) active.stop();
+        recorder = null;
+        recordingState = "未录音";
         if (instance == this) instance = null;
         foregroundReady = false;
         worker.shutdownNow();

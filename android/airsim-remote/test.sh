@@ -21,12 +21,14 @@ mkdir -p "$OUT"
   "$ROOT/src/com/airsim/remote/CloudIdentity.java" \
   "$ROOT/src/com/airsim/remote/E2ESMS.java" \
   "$ROOT/src/com/airsim/remote/UpdateChecker.java" \
+  "$ROOT/src/com/airsim/remote/WavWriter.java" \
   "$ROOT/src/com/airsim/remote/PairingClient.java" \
   "$ROOT/test/com/airsim/remote/RemoteProtocolTests.java" \
   "$ROOT/test/com/airsim/remote/RemoteIntegrationTests.java" \
   "$ROOT/test/com/airsim/remote/CloudIdentityTests.java" \
   "$ROOT/test/com/airsim/remote/E2ESMSTests.java" \
   "$ROOT/test/com/airsim/remote/UpdateCheckerTests.java" \
+  "$ROOT/test/com/airsim/remote/WavWriterTests.java" \
   "$ROOT/test/com/airsim/remote/FakeHostMain.java"
 "$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
   com.airsim.remote.RemoteProtocolTests
@@ -36,6 +38,8 @@ mkdir -p "$OUT"
   com.airsim.remote.E2ESMSTests
 "$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
   com.airsim.remote.UpdateCheckerTests
+"$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
+  com.airsim.remote.WavWriterTests
 "$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
   com.airsim.remote.RemoteIntegrationTests
 
@@ -96,5 +100,9 @@ esac
 case "$MANIFEST" in
   *'".UpdateInstallReceiver"'*) ;;
   *) echo "FAIL: update install receiver missing" >&2; exit 1 ;;
+esac
+case "$MANIFEST" in
+  *'".RecordingsActivity"'*) ;;
+  *) echo "FAIL: recordings activity missing" >&2; exit 1 ;;
 esac
 echo "AirSIM remote tests passed: $APK"

@@ -57,6 +57,8 @@ Relay 端需要新版 Worker：`POST /v1/client/events` 为 Android 客户端提
 - **SIM 选择**：按主机上报的卡槽选择通话卡，拨号／短信携带 `sim_account`，来电与短信显示 SIM 标签；
 - **应用内更新**：从 GitHub Releases 检查 `airsim-remote-vX.Y.Z[-testN]`，提示后由
   `dataSync` 前台服务后台下载，校验包名、versionCode 和签名后启动系统覆盖安装；
+- **通话录音（默认关闭）**：在远程通话 PCM 链路上分轨录制上行／下行 WAV，保存在
+  App 私有目录；通话页显示录音状态并可停止，设置页可查看、播放和删除；
 - Android 14 前台服务类型、通知权限、全屏来电特殊访问检查和 `Notification.CallStyle`。
 
 ## 构建
@@ -121,6 +123,24 @@ AIRSIM_ANDROID_KEY_PASSWORD='从 Secret Store 注入' \
 手动安装一次 `0.2.1`。同版本的新测试包必须同时提高 versionCode 和
 `UpdateChecker.INSTALLED_SERIAL`，否则 `-test2` 不会被识别为更新。
 
+## 通话录音
+
+设置 → 通话录音默认关闭。开启后只在下一次 AirSIM 远程通话**接通并建立 PCM 后**开始，
+不录振铃、不录主机上绕开 AirSIM 的原生通话。每次通话生成两条 8 kHz PCM16 WAV：
+
+```text
+files/recordings/<call-id>/uplink.wav     本机发送方向
+files/recordings/<call-id>/downlink.wav   本机接收方向
+files/recordings/<call-id>/meta.json      设备、号码、SIM、传输和时长
+```
+
+音频线程只把有界副本放入队列，写文件由独立线程完成，不能因磁盘慢阻塞通话。最长 2 小时，
+低空间自动停止；保留最近 50 条且总量不超过 1 GiB。录音记录页可分别播放两条音轨和删除，
+不上传云端，不写入日志或通知正文。
+
+录音涉及当地法律和双方同意，用户必须自行确认合法性；本客户端不提供隐蔽录音。只覆盖
+AirSIM 远程客户端承载的通话，不能录制任意蜂窝通话的双向音频。
+
 ## 安全边界
 
 - 配对密钥仅保存在客户端私有 `SharedPreferences`；不写入日志、通知或 UI。
@@ -142,7 +162,8 @@ AIRSIM_ANDROID_KEY_PASSWORD='从 Secret Store 注入' \
 - **主机需要较新的配对分支**：Standalone 主机必须识别 `client_platform=android` 并返回 `cloud_takeover`，AVF 主机必须运行支持无 APNs token Android 注册的 Linux Agent；旧主机不会接管注册，客户端会明确提示更新主机或改用「仅本地配对」。
 - **短信队列是单读者语义**：客户端同步后会向主机确认短信；不支持同一主机同时被 iPhone 与本客户端消费。
 - **更新需要同签名**：测试版使用 `CN=AirSIM Remote Debug`；不同 debug keystore 或正式签名构建不能覆盖安装。已发布的 `0.2.0` 需手动安装一次 `0.2.1` 才有更新器。
-- **未实现云端早期媒体、通话录音、完整的多主机 SMS 时间线**；当前已支持 SIM 选择和来电／短信 SIM 标签。
+- **未实现云端早期媒体、完整的多主机 SMS 时间线**；当前已支持 SIM 选择和来电／短信 SIM 标签。
+- **录音只覆盖 AirSIM 远程通话**：8 kHz 窄带、分轨 WAV，不能录任意蜂窝通话；未完成真机录音、MediaPlayer 播放和 OEM 音频路径验收，且必须取得通话双方同意。
 - 未在真实双机、运营商通话、锁屏、OEM 音频路径、Tailscale 或长期后台运行上验收。自动化测试通过不等于真机通话可用。
 
 ## 测试
@@ -164,6 +185,7 @@ JVM 集成测试会在本机启动一个最小 AirSIM 主机，覆盖：
 - 云端身份派生（与 iOS 相同的 UUID 算法）、Relay URL 校验和 tokenless 注册载荷；
 - E2E SMS 跨端向量、`registration_proof` 回执和密钥只在校验后保存；
 - 更新选择：语义版本、同版本测试序号、draft／恶意资产拒绝；
+- WAV 头、数据长度和 PCM 头字段；
 - 六位码 claim、`cloud_takeover` 接管和端口签名验证；
 - HMAC 健康检查、状态、长轮询路径签名；
 - 拨号回执签名、短信读取和发送确认。

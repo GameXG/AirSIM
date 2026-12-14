@@ -16,6 +16,7 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -302,6 +303,25 @@ public final class MainActivity extends Activity {
         settingsPermissions = new LinearLayout(this);
         settingsPermissions.setOrientation(LinearLayout.VERTICAL);
         root.addView(settingsPermissions, Ui.top(this, 8));
+
+        LinearLayout recording = Ui.card(this);
+        recording.addView(Ui.overline(this, "通话录音"));
+        CheckBox recordingToggle = new CheckBox(this);
+        recordingToggle.setText("启用通话录音（默认关闭）");
+        recordingToggle.setTextColor(Ui.TEXT);
+        recordingToggle.setButtonTintList(ColorStateList.valueOf(Ui.ACCENT));
+        recordingToggle.setChecked(CallRecordingPreference.enabled(this));
+        recordingToggle.setOnCheckedChangeListener((ignored, checked) ->
+                CallRecordingPreference.set(this, checked));
+        recording.addView(recordingToggle, Ui.top(this, 5));
+        recording.addView(Ui.description(this, "只录制 AirSIM 远程通话中已经传输的上下行 PCM，"
+                + "保存在本机私有目录，不上传。部分地区要求通话双方同意；请自行确认合法性。"
+                + "设置只影响新通话，通话页可停止当前录音。"), Ui.top(this, 4));
+        TextView recordings = Ui.secondaryButton(this, "录音记录");
+        recordings.setOnClickListener(ignored ->
+                startActivity(new Intent(this, RecordingsActivity.class)));
+        recording.addView(recordings, Ui.top(this, 9));
+        root.addView(recording, Ui.top(this, 18));
 
         LinearLayout update = Ui.card(this);
         update.addView(Ui.overline(this, "应用更新"));
@@ -1119,7 +1139,7 @@ public final class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "0.2.1";
+            return "0.2.2";
         }
     }
 

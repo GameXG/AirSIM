@@ -2,6 +2,9 @@
 
 日期：2026-12-15。仅发布 `AirSIM.apk`，不随本次发布主机 APK、Worker 或 Linux Agent。
 
+- 发布：[`airsim-remote-v1.0.0`](https://github.com/GameXG/AirSIM/releases/tag/airsim-remote-v1.0.0)（Latest，非 prerelease）
+- 资产：`AirSIM.apk`，1,815,123 bytes，SHA-256 `7ecef0fe32521d3f68feb635a0019edfc2915d21dde530a0f900062985a89163`
+
 ## 版本内容
 
 1.0 汇总此前 0.2.x 测试能力：

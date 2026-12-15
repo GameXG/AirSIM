@@ -13,8 +13,9 @@ Android 主机的通话、短信和 PCM 音频；支持自动／仅局域网／�
 `client_platform=android` 校验，Android 不使用 APNs。0.2.1 增加 GitHub Releases 检查、
 `dataSync` 后台下载和系统 `PackageInstaller` 覆盖安装；0.2.2 增加默认关闭的分轨通话
 录音（仅 AirSIM 远程 PCM、本机私有 WAV、不上传）。1.0.1 改为 `/v2/commands/*` 并显式
-携带 `target_agent_id`，短信等待主机回执，修复 Relay 模式无法发短信；同步上游
-`pairing_client_id`、`device_name`、409 `call_in_progress` 与短信尾部 NUL 清理。
+携带 `target_agent_id`，短信等待主机回执，修复 Relay 模式无法发短信；设置页仅在作者
+Relay 声明 `android_client_events=1` 时默认填入作者 Relay，否则保持空白并展示原因；
+同步上游 `pairing_client_id`、`device_name`、409 `call_in_progress` 与短信尾部 NUL 清理。
 1.0.0 已发布 GitHub 正式版（GitHub 直装渠道，release 变体、`debuggable=false`，沿用
 `CN=AirSIM Remote Debug` 签名以保留 0.2.0 覆盖升级）；1.0.1 构建验证完成但尚未推送或
 发布新 Release，未部署 Relay、未发布主机 APK 或新 Agent。真机运营商通话、Relay 短信、

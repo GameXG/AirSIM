@@ -22,6 +22,13 @@
 若主机提示缺少短信权限或默认短信 SIM，需在安卓主机上授权短信并选择 SIM；客户端会把
 主机错误原样展示，不再误报成功。
 
+## Relay 默认值
+
+未保存 Relay 时，设置页探测作者 Relay `https://airsim-push.remotepilot.site/healthz`：
+仅当返回 `capabilities.android_client_events=1` 才默认填入作者地址；若当前线上 Relay 仍是
+0.2.1 且未声明该能力，或探测失败，则保持空白并展示具体原因。手动填写其他 Relay 始终
+覆盖默认值；保存后仍需重新配对主机以接管云端注册。
+
 ## 同步上游 0.9.11
 
 - 配对支持安装级 `pairing_client_id`：客户端只在主机 `/pair/v1/info` 声明能力时发送，
@@ -44,7 +51,8 @@
 ## 验证
 
 - `./android/airsim-remote/test.sh`：WAV、E2E、更新选择、配对接管（含 `pairing_client_id`）、
-  Relay v2 短信目标与主机回执（成功、主机失败、未确认发送、超时）、APK 清单
+  Relay v2 短信目标与主机回执（成功、主机失败、未确认发送、超时）、作者 Relay
+  `android_client_events` 能力与默认值判断、APK 清单
 - `push-relay-worker npm test`：新版 SMS 去重与原有客户端队列
 - `./android/phone-control-app/test.sh`、`./android-standalone/test.sh`、`go test ./...`
 - 1.0.1 release APK 以 release 变体构建并核对 `debuggable=false`、签名、versionCode 和下载哈希
@@ -58,4 +66,4 @@
 - 签名：`CN=AirSIM Remote Debug`
 - APK 资产名：`AirSIM.apk`
 - 大小：1,815,123 bytes
-- SHA-256：`8587236d320e154fd6d3a630da61277974f358faa49e0f0dc612ff457bd2fef1`
+- SHA-256：`1b1d7b9e4a92b1f0ffb270aa0f6fd69169cc4707e06967fbc4f05c7cfece421a`

@@ -27,7 +27,10 @@ preserve data; it is not a Play Store build. Version 1.0.1 switches Relay dial, 
 and command-result polling to /v2/commands/* with explicit target_agent_id, waits for the
 host SMS receipt before reporting success, and surfaces the host failure reason; it also
 syncs upstream pairing_client_id, device_name, 409 call_in_progress and SMS trailing NUL
-cleanup. Upstream kai-wu-cortex/AirSIM develop
+cleanup. When no Relay is saved, settings probes the author Relay /healthz and pre-fills
+https://airsim-push.remotepilot.site only if it advertises capabilities.android_client_events=1;
+otherwise it stays blank and shows the reason, and manual Relay input always overrides.
+Upstream kai-wu-cortex/AirSIM develop
 (0.9.11, iOS 218 / Android 157) is merged. Version 1.0.1 was built and verified but was
 not pushed or released; this source change was not installed, released, or deployed;
 operator calls, Relay SMS, lock-screen full screen, dual-SIM SMS, and OEM two-way audio

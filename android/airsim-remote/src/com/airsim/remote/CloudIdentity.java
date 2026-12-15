@@ -23,8 +23,17 @@ public final class CloudIdentity {
     public static final String BUNDLE_ID = "com.airsim.remote";
     public static final String ENVIRONMENT = "production";
     public static final String MEDIA_TRANSPORT = "legacy_pcm";
+    public static final String AUTHOR_RELAY_URL = "https://airsim-push.remotepilot.site";
 
     private CloudIdentity() {}
+
+    /**
+     * Only offer the upstream author's Relay as an unconfigured default when
+     * that Relay explicitly tells us it accepts Android remote clients.
+     */
+    public static String defaultRelayUrl(RelayApi.Health health) {
+        return health != null && health.androidClientEvents ? AUTHOR_RELAY_URL : "";
+    }
 
     /** Same 32-byte secret shape as the iPhone (standard Base64). */
     public static String newSecret() {

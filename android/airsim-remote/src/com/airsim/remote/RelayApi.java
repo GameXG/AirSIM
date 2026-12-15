@@ -258,10 +258,12 @@ public final class RelayApi {
     public static final class Health {
         public final String version;
         public final boolean e2eSms;
+        public final boolean androidClientEvents;
 
-        Health(String version, boolean e2eSms) {
+        Health(String version, boolean e2eSms, boolean androidClientEvents) {
             this.version = version;
             this.e2eSms = e2eSms;
+            this.androidClientEvents = androidClientEvents;
         }
     }
 
@@ -274,7 +276,8 @@ public final class RelayApi {
         }
         JSONObject capabilities = response.optJSONObject("capabilities");
         return new Health(response.optString("version", "未知版本"),
-                capabilities != null && capabilities.optInt("e2e_sms", 0) == 1);
+                capabilities != null && capabilities.optInt("e2e_sms", 0) == 1,
+                capabilities != null && capabilities.optInt("android_client_events", 0) == 1);
     }
 
     public static String healthVersion(String baseUrl) throws Exception {

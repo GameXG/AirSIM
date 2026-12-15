@@ -75,6 +75,9 @@ public final class MainActivity extends Activity {
     private EditText relayUrlInput;
     private TextView relayStatus;
     private TextView relaySelfTest;
+    private volatile String authorRelayDefaultUrl = "";
+    private volatile String authorRelayProbeReport = "";
+    private volatile boolean authorRelayProbeStarted;
     private String lastMessagesSignature;
     private int lastRecentSignature = Integer.MIN_VALUE;
     private String openedIncomingCall = "";
@@ -654,14 +657,18 @@ public final class MainActivity extends Activity {
         try {
             if (!cloudUrl.isEmpty()) cloudHost = java.net.URI.create(cloudUrl).getHost();
         } catch (Exception ignored) {}
+        boolean defaultReady = cloudUrl.isEmpty() && !authorRelayDefaultUrl.isEmpty();
         relayStatus = Ui.label(this, cloud.configured()
                         ? "已配置 · " + (cloudHost == null ? cloudUrl : cloudHost)
-                        : "未配置",
+                        : defaultReady ? "未保存 · 已填入作者 Relay" : "未配置",
                 15, cloud.configured() ? Ui.ACCENT : Ui.WARNING, Gravity.START);
         cloudCard.addView(relayStatus, Ui.top(this, 5));
         cloudCard.addView(Ui.label(this, cloud.configured()
                         ? "本机拥有独立 Relay 身份 " + cloud.deviceIdHint()
                         + "。配对时主机会按这个身份上报来电、短信和命令。"
+                        : defaultReady
+                        ? "检测到作者 Relay 支持 Android 客户端，已默认填入；"
+                        + "保存并注册后再重新配对主机。也可以改成自己的 Relay。"
                         : "像 iPhone 一样配置 Relay 地址并注册本机身份；"
                         + "保存后再重新配对主机。",
                 12, cloud.configured() ? Ui.MUTED : Ui.WARNING, Gravity.START), Ui.top(this, 4));
@@ -669,7 +676,7 @@ public final class MainActivity extends Activity {
                 android.text.InputType.TYPE_CLASS_TEXT
                         | android.text.InputType.TYPE_TEXT_VARIATION_URI);
         relayUrlInput.setSingleLine(true);
-        relayUrlInput.setText(cloudUrl);
+        relayUrlInput.setText(cloudUrl.isEmpty() ? authorRelayDefaultUrl : cloudUrl);
         cloudCard.addView(relayUrlInput, Ui.top(this, 9));
         TextView saveRelay = Ui.secondaryButton(this, "保存 Relay 地址并注册");
         saveRelay.setOnClickListener(ignored -> saveRelayAddress());
@@ -677,9 +684,16 @@ public final class MainActivity extends Activity {
         TextView selfTest = Ui.secondaryButton(this, "云端连接自检");
         selfTest.setOnClickListener(ignored -> runCloudSelfTest());
         cloudCard.addView(selfTest, Ui.top(this, 6));
-        relaySelfTest = Ui.description(this, relayDiagnosticText(cloud));
+        relaySelfTest = Ui.description(this, cloud.configured()
+                ? relayDiagnosticText(cloud)
+                : !authorRelayProbeReport.isEmpty()
+                ? authorRelayProbeReport : relayDiagnosticText(cloud));
         cloudCard.addView(relaySelfTest, Ui.top(this, 8));
         settingsPermissions.addView(cloudCard, Ui.top(this, 12));
+        if (!cloud.configured() && !authorRelayProbeStarted) {
+            authorRelayProbeStarted = true;
+            probeAuthorRelayDefault();
+        }
 
         RemoteHost activeHost = hosts.active();
         LinearLayout modeCard = Ui.card(this);
@@ -724,6 +738,45 @@ public final class MainActivity extends Activity {
         reconnect.setOnClickListener(ignored -> restartConnection());
         service.addView(reconnect, Ui.top(this, 10));
         settingsPermissions.addView(service, Ui.top(this, 12));
+    }
+
+    private void probeAuthorRelayDefault() {
+        new Thread(() -> {
+            String defaultUrl = "";
+            String report;
+            try {
+                RelayApi.Health health = RelayApi.health(CloudIdentity.AUTHOR_RELAY_URL);
+                defaultUrl = CloudIdentity.defaultRelayUrl(health);
+                if (!defaultUrl.isEmpty()) {
+                    report = "作者 Relay v" + health.version
+                            + " 已声明 android_client_events，已默认填入；"
+                            + "保存并注册后重新配对主机。";
+                } else {
+                    report = "作者 Relay v" + health.version
+                            + " 尚未声明 android_client_events 能力，未设为默认；"
+                            + "请填写自己的 Relay。";
+                }
+            } catch (Exception failure) {
+                report = "作者 Relay 不可用：" + relayMessage(failure)
+                        + "；未设为默认，请填写自己的 Relay。";
+            }
+            String finalDefaultUrl = defaultUrl;
+            String finalReport = report;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                authorRelayDefaultUrl = finalDefaultUrl;
+                authorRelayProbeReport = finalReport;
+                if (relayUrlInput == null) return;
+                boolean configured = new CloudRelayStore(this).configured();
+                if (configured) return;
+                String current = relayUrlInput.getText().toString().trim();
+                if (current.isEmpty()) relayUrlInput.setText(finalDefaultUrl);
+                if (relaySelfTest != null) relaySelfTest.setText(finalReport);
+                if (relayStatus != null && !finalDefaultUrl.isEmpty()) {
+                    relayStatus.setText("未保存 · 已填入作者 Relay");
+                }
+            });
+        }, "airsim-relay-default-probe").start();
     }
 
     private String relayDiagnosticText(CloudRelayStore cloud) {

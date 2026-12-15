@@ -143,7 +143,7 @@ VoBLE 是与 VoWLAN、云端 Relay 并列的模式选项，不是现有 Wi-Fi �
 ./android/airsim-remote/build.sh
 ```
 
-输出 `android/airsim-remote/build/android/AirSIM.apk`。该客户端不承载 SIM，需在另一台 Android 主机完成配对后使用；支持 VoWLAN 与自建／Cloudflare Relay 切换。客户端像 iPhone 一样在设置中配置自己的 Relay 地址和身份，配对时由主机接管该云端注册，因此与 iPhone 云端客户端二选一；0.2.0 已同步上游 0.9.10，并加入 E2E 加密短信、配对回执校验、SIM 选择和云端 SIM 自检。0.2.1 增加 GitHub Releases 更新检查、`dataSync` 后台下载、包名／版本／签名校验和系统覆盖安装；0.2.2 增加默认关闭的分轨通话录音（仅 AirSIM 远程 PCM，本机私有 WAV，不上传）。1.0.0 为 GitHub 直装正式版（release 变体、不可调试，沿用 `CN=AirSIM Remote Debug` 签名以保留 0.2.0 覆盖升级）；1.0.1 同步上游 0.9.11（配对记录、加密短信与多地址监听），并修复 Relay 模式无法发短信：改用 `/v2/commands/*` 显式指定目标主机，短信等待主机执行回执并展示真实失败原因，源码已修复但尚未发布新 Release。需要同步部署支持 `/v1/client/events`（含加密信封）、无 APNs token Android 注册和 `e2e_sms` 能力的新版 Worker。详见 [Android 远程客户端](android/airsim-remote/README.md)。
+输出 `android/airsim-remote/build/android/AirSIM.apk`。该客户端不承载 SIM，需在另一台 Android 主机完成配对后使用；支持 VoWLAN 与自建／Cloudflare Relay 切换。客户端像 iPhone 一样在设置中配置自己的 Relay 地址和身份，配对时由主机接管该云端注册，因此与 iPhone 云端客户端二选一；0.2.0 已同步上游 0.9.10，并加入 E2E 加密短信、配对回执校验、SIM 选择和云端 SIM 自检。0.2.1 增加 GitHub Releases 更新检查、`dataSync` 后台下载、包名／版本／签名校验和系统覆盖安装；0.2.2 增加默认关闭的分轨通话录音（仅 AirSIM 远程 PCM，本机私有 WAV，不上传）。1.0.0 为 GitHub 直装正式版（release 变体、不可调试，沿用 `CN=AirSIM Remote Debug` 签名以保留 0.2.0 覆盖升级）；1.0.1 同步上游 0.9.11（配对记录、加密短信与多地址监听），并修复 Relay 模式无法发短信：改用 `/v2/commands/*` 显式指定目标主机，短信等待主机执行回执并展示真实失败原因；设置页仅在作者 Relay 声明 `android_client_events` 能力时默认填入作者地址，否则保持空白并展示不可用原因，源码已修复但尚未发布新 Release。需要同步部署支持 `/v1/client/events`（含加密信封）、无 APNs token Android 注册和 `e2e_sms` 能力的新版 Worker。详见 [Android 远程客户端](android/airsim-remote/README.md)。
 
 ### 3. 可选：安装旧 Android AVF Agent
 

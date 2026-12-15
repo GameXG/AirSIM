@@ -14,6 +14,13 @@ public final class CloudIdentityTests {
                 CloudIdentity.normalizeRelayUrl(" https://relay.example.com/ "));
         assertEquals("https://relay.example.com/api",
                 CloudIdentity.normalizeRelayUrl("https://relay.example.com/api/"));
+        assertEquals(CloudIdentity.AUTHOR_RELAY_URL,
+                CloudIdentity.normalizeRelayUrl(CloudIdentity.AUTHOR_RELAY_URL + "/"));
+        assertEquals("", CloudIdentity.defaultRelayUrl(
+                new RelayApi.Health("0.2.1", true, false)));
+        assertEquals(CloudIdentity.AUTHOR_RELAY_URL, CloudIdentity.defaultRelayUrl(
+                new RelayApi.Health("0.2.1", true, true)));
+        assertEquals("", CloudIdentity.defaultRelayUrl(null));
         expectInvalid("http://relay.example.com");
         expectInvalid("https://user:pass@relay.example.com");
         expectInvalid("https://relay.example.com?token=1");

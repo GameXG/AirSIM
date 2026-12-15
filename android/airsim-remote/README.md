@@ -13,6 +13,10 @@ android/airsim-remote/build/android/AirSIM.apk
 Google Play／应用商店发布包。1.0.1 同步上游 0.9.11（配对记录、加密短信与多地址监听），
 并把 Relay 模式的拨号、短信、DTMF 和结果查询切到 `/v2/commands/*`：显式携带
 `target_agent_id`，短信等待主机完成回执后才显示已发送；主机失败时展示实际原因。
+设置页未保存 Relay 时会探测作者 Relay 的 `/healthz`：仅当它声明
+`capabilities.android_client_events=1` 时才默认填入
+`https://airsim-push.remotepilot.site`，否则保持空白并展示实际不可用原因；用户随时可
+手动填写其他 Relay 覆盖。作者当前线上 Relay 尚未声明该能力，因此不会默认填入。
 1.0.0 仍是当前已发布的 GitHub Release，1.0.1 尚未发布。
 
 ## 与主机端的关系
@@ -99,7 +103,7 @@ AIRSIM_ANDROID_KEY_PASSWORD='从 Secret Store 注入' \
 
 ## 首次使用
 
-1. 在远程客户端「设置 → 云端 Relay」保存自己的 Relay 地址；保存时会校验服务身份并注册本机身份。没有 Relay 时只能在配对页勾选「仅本地配对」。
+1. 在远程客户端「设置 → 云端 Relay」保存自己的 Relay 地址；保存时会校验服务身份并注册本机身份。未保存时，若作者 Relay 声明支持 `android_client_events` 会自动填入作者地址，否则显示不可用原因并要求手动填写；也可使用自建／Cloudflare Relay。没有 Relay 时只能在配对页勾选「仅本地配对」。
 2. 在主机 Android 上打开 AirSIM（Standalone 或 AVF），确认默认电话角色、短信权限和 Shizuku PCM 桥就绪。
 3. 在主机首页打开「配对 iPhone」，记下六位码、局域网地址和配对端口（默认端口可能由系统随机分配）。
 4. 在远程客户端打开「设备 → 配对新安卓主机」：

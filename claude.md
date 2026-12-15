@@ -13,8 +13,10 @@ E2E 加密短信、`registration_proof` 校验、SIM 选择和云端 SIM 自检�
 Releases 检查、`dataSync` 后台下载和系统 `PackageInstaller` 覆盖安装；0.2.2 增加默认关闭
 的分轨通话录音（仅 AirSIM 远程 PCM，本机私有 WAV，不上传）。1.0.1 修复 Relay 模式无法
 发短信：拨号／短信／DTMF 改用 `/v2/commands/*` 并显式携带 `target_agent_id`，短信等待
-主机回执并展示真实失败原因；同步上游 `pairing_client_id`、`device_name`、409
-`call_in_progress` 与短信尾部 NUL 清理。需要新版 Worker 的 `/v1/client/events` 队列
+主机回执并展示真实失败原因；设置页仅在作者 Relay `/healthz` 声明
+`android_client_events=1` 时默认填入作者 Relay，否则保持空白并展示原因；同步上游
+`pairing_client_id`、`device_name`、409 `call_in_progress` 与短信尾部 NUL 清理。
+需要新版 Worker 的 `/v1/client/events` 队列
 （含加密信封）、无 APNs token 的 Android 注册和 `e2e_sms` 能力。
 1.0.0 已发布 GitHub 正式版（GitHub 直装渠道，release 变体、`debuggable=false`，沿用
 `CN=AirSIM Remote Debug` 签名以保留 0.2.0 覆盖升级）；1.0.1 源码与 APK 构建验证完成但

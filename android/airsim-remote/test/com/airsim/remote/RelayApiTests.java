@@ -20,6 +20,8 @@ public final class RelayApiTests {
         List<String> paths = new ArrayList<>();
         List<JSONObject> bodies = new ArrayList<>();
         final String[] mode = {"success"};
+        final String[] healthCapabilities = {
+                "{\"agent_command_routing\":1,\"e2e_sms\":1}"};
         final int[] resultPolls = {0};
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
@@ -30,7 +32,13 @@ public final class RelayApiTests {
                 bodies.add(body);
             }
             String response;
-            if ("/v2/commands/enqueue".equals(path)) {
+            if ("/healthz".equals(path)) {
+                response = new JSONObject()
+                        .put("ok", true).put("service", "airsim-push-relay")
+                        .put("version", "0.2.1")
+                        .put("capabilities", new JSONObject(healthCapabilities[0]))
+                        .toString();
+            } else if ("/v2/commands/enqueue".equals(path)) {
                 response = new JSONObject()
                         .put("accepted", true)
                         .put("command_id", body.optString("command_id"))
@@ -116,6 +124,20 @@ public final class RelayApiTests {
                 if (expected.status != 504 || !expected.getMessage().contains("勿立即重复发送")) {
                     throw new AssertionError("unexpected timeout error: " + expected.getMessage());
                 }
+            }
+
+            RelayApi.Health upstream = RelayApi.health(base);
+            if (upstream.androidClientEvents || !upstream.e2eSms
+                    || !"".equals(CloudIdentity.defaultRelayUrl(upstream))) {
+                throw new AssertionError("author Relay default offered without capability");
+            }
+            healthCapabilities[0] =
+                    "{\"agent_command_routing\":1,\"e2e_sms\":1,\"android_client_events\":1}";
+            RelayApi.Health capable = RelayApi.health(base);
+            if (!capable.androidClientEvents
+                    || !CloudIdentity.AUTHOR_RELAY_URL.equals(
+                    CloudIdentity.defaultRelayUrl(capable))) {
+                throw new AssertionError("author Relay default not offered with capability");
             }
             System.out.println("AirSIM remote relay API tests passed");
         } finally {

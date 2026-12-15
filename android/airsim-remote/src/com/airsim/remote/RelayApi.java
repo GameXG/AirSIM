@@ -68,11 +68,23 @@ public final class RelayApi {
     private final String deviceSecret;
 
     public RelayApi(RemoteHost host) {
+        this(host, requireRelayBase(host));
+    }
+
+    private static String requireRelayBase(RemoteHost host) {
         if (host == null || !host.hasRelay()) {
             throw new IllegalArgumentException("Relay 尚未配置");
         }
+        return host.relayUrl;
+    }
+
+    /** Package-private test seam; production construction always requires HTTPS. */
+    RelayApi(RemoteHost host, String baseUrl) {
+        if (host == null || baseUrl == null || baseUrl.isBlank()) {
+            throw new IllegalArgumentException("Relay 尚未配置");
+        }
         this.host = host;
-        this.baseUrl = host.relayUrl.replaceAll("/+$", "");
+        this.baseUrl = baseUrl.replaceAll("/+$", "");
         this.deviceId = host.relayDeviceId;
         this.deviceSecret = host.relayDeviceSecret;
     }
@@ -105,7 +117,7 @@ public final class RelayApi {
                 .put("number", number)
                 .put("media_transport", "legacy_pcm");
         if (simAccount != null && !simAccount.isEmpty()) payload.put("sim_account", simAccount);
-        JSONObject response = post("/v1/commands/enqueue", payload, 15_000);
+        JSONObject response = post("/v2/commands/enqueue", payload, 15_000);
         JSONObject call = response.optJSONObject("call");
         if (call == null) {
             throw new RelayException(502, "Relay 未返回拨号通话描述");
@@ -131,7 +143,17 @@ public final class RelayApi {
                 .put("number", number)
                 .put("message", message);
         if (simAccount != null && !simAccount.isEmpty()) payload.put("sim_account", simAccount);
-        post("/v1/commands/enqueue", payload, 15_000);
+        JSONObject response = post("/v2/commands/enqueue", payload, 15_000);
+        if (!response.optBoolean("accepted", true)) {
+            throw new RelayException(502, "Relay 未接受短信命令");
+        }
+        JSONObject result = waitForCommand(commandId, agentId, 95_000);
+        JSONObject detail = result.optJSONObject("result");
+        if (!"completed".equals(result.optString("status", ""))
+                || detail == null || !detail.optBoolean("sent", false)) {
+            String error = result.optString("error", "");
+            throw new RelayException(502, error.isEmpty() ? "主机发送短信失败" : error);
+        }
         return commandId;
     }
 
@@ -143,7 +165,7 @@ public final class RelayApi {
                 .put("number", digit)
                 .put("call_uuid", call.callUuid)
                 .put("generation", call.generation);
-        post("/v1/commands/enqueue", payload, 8_000);
+        post("/v2/commands/enqueue", payload, 8_000);
     }
 
     public void callAction(RelayCall call, String action) throws Exception {
@@ -163,7 +185,27 @@ public final class RelayApi {
         JSONObject payload = auth()
                 .put("command_id", commandId)
                 .put("target_agent_id", agentId);
-        return post("/v1/commands/result", payload, 8_000);
+        return post("/v2/commands/result", payload, 8_000);
+    }
+
+    public JSONObject waitForCommand(String commandId, String agentId, long timeoutMs)
+            throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            JSONObject result = commandResult(commandId, agentId);
+            String status = result.optString("status", "");
+            if ("completed".equals(status) || "failed".equals(status)
+                    || "expired".equals(status)) {
+                return result;
+            }
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new RelayException(499, "等待主机回执被中断");
+            }
+        }
+        throw new RelayException(504, "等待主机短信回执超时；请先确认主机是否已发出，勿立即重复发送");
     }
 
     public RelayCall fromCall(JSONObject call) {

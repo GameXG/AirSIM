@@ -5,6 +5,9 @@ import android.content.SharedPreferences;
 
 import org.json.JSONObject;
 
+import java.util.Locale;
+import java.util.UUID;
+
 /**
  * Private storage for the client-owned Relay identity, mirroring the iPhone's
  * device secret + relay URL preferences. The secret is never displayed.
@@ -15,6 +18,7 @@ public final class CloudRelayStore {
     private static final String KEY_SECRET = "device_secret";
     private static final String KEY_REGISTERED_AT = "registered_at";
     private static final String KEY_LAST_ERROR = "last_error";
+    private static final String KEY_PAIRING_CLIENT_ID = "pairing_client_id";
     private static final Object LOCK = new Object();
 
     private final Context context;
@@ -61,6 +65,23 @@ public final class CloudRelayStore {
     public String deviceIdHint() {
         String value = secret();
         return CloudIdentity.deviceIdHint(value.length() < 16 ? null : value);
+    }
+
+    /** Installation-scoped pairing record id; unrelated to the push/Relay identity. */
+    public String pairingClientId() {
+        synchronized (LOCK) {
+            String value = preferences.getString(KEY_PAIRING_CLIENT_ID, "");
+            if (value != null && value.length() == 36) {
+                try {
+                    UUID id = UUID.fromString(value);
+                    if (id.version() == 4 && id.variant() == 2
+                            && id.toString().equalsIgnoreCase(value)) return value;
+                } catch (IllegalArgumentException ignored) {}
+            }
+            String generated = UUID.randomUUID().toString().toLowerCase(Locale.ROOT);
+            preferences.edit().putString(KEY_PAIRING_CLIENT_ID, generated).commit();
+            return generated;
+        }
     }
 
     public void saveUrl(String raw) {

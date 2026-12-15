@@ -25,7 +25,7 @@ public final class UpdateChecker {
             "https://api.github.com/repos/" + REPOSITORY + "/releases?per_page=30";
     public static final String ASSET_NAME = "AirSIM.apk";
     public static final String TAG_PREFIX = "airsim-remote-v";
-    /** Serial of this build's -testN tag; stable 1.0.0 uses 0. */
+    /** Serial of this build's -testN tag; stable releases use 0. */
     public static final int INSTALLED_SERIAL = 0;
     private static final int MAX_RESPONSE = 4 * 1024 * 1024;
     private static final Pattern TAG = Pattern.compile(

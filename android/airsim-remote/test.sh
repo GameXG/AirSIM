@@ -29,6 +29,7 @@ mkdir -p "$OUT"
   "$ROOT/test/com/airsim/remote/E2ESMSTests.java" \
   "$ROOT/test/com/airsim/remote/UpdateCheckerTests.java" \
   "$ROOT/test/com/airsim/remote/WavWriterTests.java" \
+  "$ROOT/test/com/airsim/remote/RelayApiTests.java" \
   "$ROOT/test/com/airsim/remote/FakeHostMain.java"
 "$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
   com.airsim.remote.RemoteProtocolTests
@@ -40,6 +41,8 @@ mkdir -p "$OUT"
   com.airsim.remote.UpdateCheckerTests
 "$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
   com.airsim.remote.WavWriterTests
+"$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
+  com.airsim.remote.RelayApiTests
 "$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
   com.airsim.remote.RemoteIntegrationTests
 

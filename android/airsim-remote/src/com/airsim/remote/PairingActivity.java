@@ -155,6 +155,7 @@ public final class PairingActivity extends Activity {
             try {
                 CloudRelayStore cloud = new CloudRelayStore(this);
                 boolean offerE2E = finalCloudRegistration != null && cloud.supportsE2E();
+                String pairingClientId = cloud.pairingClientId();
                 if (finalCloudRegistration != null) {
                     // Relay must know this identity before the host starts
                     // publishing heartbeats and events under it.
@@ -162,9 +163,9 @@ public final class PairingActivity extends Activity {
                 }
                 result = finalTarget == null
                         ? PairingClient.pairManualResult(host, port, code, secret,
-                                finalCloudRegistration, offerE2E)
+                                finalCloudRegistration, offerE2E, pairingClientId)
                         : PairingClient.pairDiscoveredResult(finalTarget, code, secret,
-                                finalCloudRegistration, offerE2E);
+                                finalCloudRegistration, offerE2E, pairingClientId);
                 if (result.cloudPairing && result.registrationConfirmed) {
                     ClientE2EKeyStore keys = new ClientE2EKeyStore(this);
                     if (result.e2eKey != null) {

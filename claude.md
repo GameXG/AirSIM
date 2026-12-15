@@ -4,19 +4,22 @@
 `connectedDevice` 前台服务类型；全屏来电特殊访问未授权时降级为可操作横幅，API 31+
 使用 `Notification.CallStyle`，设置页显示 Android 14 兼容检查。同一 APK 支持
 Android 10–14、`targetSdk 35`；实现与验收边界见 `docs/android-14-support.md`。新增独立
-2026-12-13 已合并 `kai-wu-cortex/AirSIM` `develop`（0.9.10，iOS 217 / Android 156）。
-`android/airsim-remote` 远程客户端 `1.0.0 (8)`，输出 `AirSIM.apk`，像 iPhone 端
+2026-12-16 已合并 `kai-wu-cortex/AirSIM` `develop`（0.9.11，iOS 218 / Android 157）。
+`android/airsim-remote` 远程客户端 `1.0.1 (9)`，输出 `AirSIM.apk`，像 iPhone 端
 一样通过 VoWLAN／自建 Relay 使用另一台 Android 主机的通话、短信和 PCM 音频，支持自动、
 仅局域网、仅 Relay 切换；客户端在设置中拥有自己的 Relay 地址与 `device_id`／`device_secret`，
 直接注册后于配对时接管主机云端注册（与 iPhone 二选一，原 iPhone 需重新配对），并新增
 E2E 加密短信、`registration_proof` 校验、SIM 选择和云端 SIM 自检；0.2.1 增加 GitHub
 Releases 检查、`dataSync` 后台下载和系统 `PackageInstaller` 覆盖安装；0.2.2 增加默认关闭
-的分轨通话录音（仅 AirSIM 远程 PCM，本机私有 WAV，不上传）。需要新版 Worker 的
-`/v1/client/events` 队列（含加密信封）、无 APNs token 的 Android 注册和 `e2e_sms` 能力。
+的分轨通话录音（仅 AirSIM 远程 PCM，本机私有 WAV，不上传）。1.0.1 修复 Relay 模式无法
+发短信：拨号／短信／DTMF 改用 `/v2/commands/*` 并显式携带 `target_agent_id`，短信等待
+主机回执并展示真实失败原因；同步上游 `pairing_client_id`、`device_name`、409
+`call_in_progress` 与短信尾部 NUL 清理。需要新版 Worker 的 `/v1/client/events` 队列
+（含加密信封）、无 APNs token 的 Android 注册和 `e2e_sms` 能力。
 1.0.0 已发布 GitHub 正式版（GitHub 直装渠道，release 变体、`debuggable=false`，沿用
-`CN=AirSIM Remote Debug` 签名以保留 0.2.0 覆盖升级）；未安装真机、未部署 Relay、未发布
-主机 APK 或新 Agent。真机通话、E2E 解密、录音播放、锁屏全屏、双卡短信和 OEM 双向音频
-仍待验收。
+`CN=AirSIM Remote Debug` 签名以保留 0.2.0 覆盖升级）；1.0.1 源码与 APK 构建验证完成但
+尚未推送或发布新 Release，未部署 Relay、未发布主机 APK 或新 Agent。真机通话、Relay
+短信发送、E2E 解密、录音播放、锁屏全屏、双卡短信和 OEM 双向音频仍待验收。
 
 2026-10-31 发布准备：Apps `v0.9.8.20`，Android `0.9.8.20 (125)`、Apple `0.9.8 (152)`，见 `docs/releases/0.9.8.20.md`。本轮授权提交推送 VoBLE、GitHub Release 与 TestFlight 上传；不部署 Worker、不发布 Linux Agent、不改变现有 Latest 标记。TestFlight 使用 production APNs，上传／处理／外测可用分别核实。下文旧候选与授权仅为历史记录。
 

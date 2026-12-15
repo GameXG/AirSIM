@@ -44,6 +44,7 @@ public final class PairingClient {
         long expiresAtMillis;
         long serverTimeMillis;
         boolean e2eSms;
+        boolean pairingClientId;
     }
 
     /** Result of a pairing, including the E2E SMS key sent in the sealed claim. */
@@ -83,8 +84,16 @@ public final class PairingClient {
     public static PairingResult pairManualResult(String host, int port, String code,
                                                  String secret, JSONObject cloudRegistration,
                                                  boolean offerE2E) throws Exception {
+        return pairManualResult(host, port, code, secret, cloudRegistration, offerE2E, null);
+    }
+
+    public static PairingResult pairManualResult(String host, int port, String code,
+                                                 String secret, JSONObject cloudRegistration,
+                                                 boolean offerE2E, String pairingClientId)
+            throws Exception {
         SessionInfo info = fetchInfo(host, port);
-        return pair(host, port, info, code, secret, cloudRegistration, offerE2E);
+        return pair(host, port, info, code, secret, cloudRegistration, offerE2E,
+                pairingClientId);
     }
 
     public static RemoteHost pairDiscovered(Discovery discovery, String code, String secret)
@@ -101,6 +110,14 @@ public final class PairingClient {
                                                      String secret,
                                                      JSONObject cloudRegistration,
                                                      boolean offerE2E) throws Exception {
+        return pairDiscoveredResult(discovery, code, secret, cloudRegistration, offerE2E, null);
+    }
+
+    public static PairingResult pairDiscoveredResult(Discovery discovery, String code,
+                                                     String secret,
+                                                     JSONObject cloudRegistration,
+                                                     boolean offerE2E, String pairingClientId)
+            throws Exception {
         long now = System.currentTimeMillis();
         if (discovery.expiresAtMillis > 0 && discovery.expiresAtMillis < now - 300_000L) {
             throw new IOException("配对窗口已过期，请在安卓端重新打开配对");
@@ -114,13 +131,13 @@ public final class PairingClient {
             throw new IOException("配对会话已变化，请重新扫描");
         }
         return pair(discovery.host, discovery.port, info, code, secret, cloudRegistration,
-                offerE2E);
+                offerE2E, pairingClientId);
     }
 
     private static PairingResult pair(String host, int port, SessionInfo info,
                                       String code, String secret,
-                                      JSONObject cloudRegistration, boolean offerE2E)
-            throws Exception {
+                                      JSONObject cloudRegistration, boolean offerE2E,
+                                      String pairingClientId) throws Exception {
         if (code == null || !code.matches("[0-9]{6}")) {
             throw new IllegalArgumentException("请输入 6 位配对码");
         }
@@ -153,6 +170,9 @@ public final class PairingClient {
                 ? E2ESMS.newKey() : null;
         if (e2eKey != null) {
             registration.put("e2e_key", E2ESMS.base64URL(e2eKey));
+        }
+        if (info.pairingClientId && pairingClientId != null && !pairingClientId.isEmpty()) {
+            registration.put("pairing_client_id", pairingClientId);
         }
         registration.put("vowlan_secret", secret);
         byte[] registrationBytes = registration.toString().getBytes(StandardCharsets.UTF_8);
@@ -202,6 +222,8 @@ public final class PairingClient {
             registrationConfirmed = true;
         }
         RemoteHost paired = new RemoteHost(agentId, host, controlPort, pcmPort, secret);
+        String deviceName = body.optString("device_name", "").trim();
+        if (!deviceName.isEmpty()) paired.name = deviceName;
         if (cloudRegistration != null) {
             if (!body.optBoolean("cloud_takeover", false)) {
                 throw new IOException("主机未确认接管云端注册；请先更新安卓主机 APK，"
@@ -263,6 +285,8 @@ public final class PairingClient {
         info.serverTimeMillis = body.optLong("server_time", System.currentTimeMillis());
         JSONObject capabilities = body.optJSONObject("capabilities");
         info.e2eSms = capabilities != null && capabilities.optInt("e2e_sms", 0) == 1;
+        info.pairingClientId = capabilities != null
+                && capabilities.optInt("pairing_client_id", 0) == 1;
         if (info.sessionId.isEmpty() || info.sessionId.length() > 128
                 || info.expiresAtMillis < System.currentTimeMillis() - 300_000L) {
             throw new IOException("配对窗口已过期，请在安卓端重新打开");
@@ -279,6 +303,9 @@ public final class PairingClient {
         if (status == 403) return "安卓端只允许私有局域网或 VPN 地址";
         if (status == 410) return "配对窗口已过期，请在安卓端重新打开";
         if (status == 404) return "对方不是 AirSIM 配对网关";
+        if (status == 409 && "call_in_progress".equals(code)) {
+            return "主机正在通话，已保留原配对；请结束通话后重新打开配对窗口";
+        }
         if (status == 409 && "remote_client_requires_standalone".equals(code)) {
             return "主机版本不支持 Android 客户端云端接管；请更新主机，"
                     + "或勾选“仅本地配对”";

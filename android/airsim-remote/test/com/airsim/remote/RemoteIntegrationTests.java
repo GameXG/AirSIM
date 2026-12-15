@@ -104,14 +104,19 @@ public final class RemoteIntegrationTests {
             }
             String plainVowlan = PairingCrypto.base64URL(PairingCrypto.randomSecret());
             try (FakeHost plainHost = new FakeHost("127.0.0.1", 0, "654322", plainVowlan)) {
+                String pairingClientId = "11111111-1111-4111-8111-111111111111";
                 PairingClient.PairingResult result = PairingClient.pairManualResult(
                         "127.0.0.1", plainHost.port(), "654322", plainVowlan,
-                        cloudRegistration, false);
+                        cloudRegistration, false, pairingClientId);
                 if (result.e2eKey != null || !result.registrationConfirmed) {
                     throw new AssertionError("a non-E2E pairing negotiated a key");
                 }
                 if (plainHost.lastRegistration.has("e2e_key")) {
                     throw new AssertionError("non-E2E pairing sent a key");
+                }
+                if (!pairingClientId.equals(
+                        plainHost.lastRegistration.optString("pairing_client_id"))) {
+                    throw new AssertionError("pairing client id was not sent");
                 }
             }
             System.out.println("AirSIM remote integration tests passed");
@@ -271,7 +276,8 @@ public final class RemoteIntegrationTests {
                         .put("server_public_key", PairingCrypto.base64URL(keys.publicRaw))
                         .put("expires_at", System.currentTimeMillis() + 120_000L)
                         .put("server_time", System.currentTimeMillis())
-                        .put("capabilities", new JSONObject().put("e2e_sms", 1)).toString());
+                        .put("capabilities", new JSONObject()
+                                .put("e2e_sms", 1).put("pairing_client_id", 1)).toString());
                 return;
             }
             if ("/pair/v1/claim".equals(path)) {

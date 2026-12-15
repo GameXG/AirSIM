@@ -6,7 +6,7 @@ connectedDevice foreground-service types; full-screen incoming calls fall back t
 actionable heads-up notification when Android 14 withholds the special access; API 31+
 uses Notification.CallStyle; Settings shows an Android 14 compatibility card. One APK
 supports Android 10–14 with targetSdk 35. Details: docs/android-14-support.md. A separate
-android/airsim-remote client builds AirSIM.apk (1.0.0) and behaves like the
+android/airsim-remote client builds AirSIM.apk (1.0.1) and behaves like the
 iPhone client over VoWLAN or a self-hosted/Cloudflare Relay against another Android host
 (calls, SMS, PCM audio), with automatic/LAN/Relay mode switching. The client owns its own
 Relay URL and device identity, registers directly, and takes over the host's single cloud
@@ -23,10 +23,15 @@ recording of the remote PCM uplink/downlink into app-private WAV files; it does 
 record arbitrary cellular calls and never uploads recordings. Version 1.0.0 is the
 GitHub direct-install formal release (release variant, non-debuggable) and keeps the
 existing CN=AirSIM Remote Debug signing certificate so 0.2.0 installs can overwrite and
-preserve data; it is not a Play Store build. Upstream kai-wu-cortex/AirSIM develop
-(0.9.10, iOS 217 / Android 156) is merged. This source change was not
-installed, released, or deployed; operator calls, lock-screen full screen, dual-SIM SMS,
-and OEM two-way audio still need physical acceptance.
+preserve data; it is not a Play Store build. Version 1.0.1 switches Relay dial, SMS, DTMF
+and command-result polling to /v2/commands/* with explicit target_agent_id, waits for the
+host SMS receipt before reporting success, and surfaces the host failure reason; it also
+syncs upstream pairing_client_id, device_name, 409 call_in_progress and SMS trailing NUL
+cleanup. Upstream kai-wu-cortex/AirSIM develop
+(0.9.11, iOS 218 / Android 157) is merged. Version 1.0.1 was built and verified but was
+not pushed or released; this source change was not installed, released, or deployed;
+operator calls, Relay SMS, lock-screen full screen, dual-SIM SMS, and OEM two-way audio
+still need physical acceptance.
 
 2026-10-31 release preparation: Apps v0.9.8.20, Android 0.9.8.20 (125), iOS/Watch/Live Activity 0.9.8 (152). See docs/releases/0.9.8.20.md. This turn authorizes committing/pushing VoBLE, GitHub Release and TestFlight upload, not Worker deployment or Linux Agent release. Preserve the existing Latest marker. Use production APNs for TestFlight; upload, processing, beta review and tester availability are separate. Historical authorization below does not authorize future operations.
 

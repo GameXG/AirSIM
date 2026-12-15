@@ -67,7 +67,7 @@ public final class MessageStore {
                             .put("delivery_id", deliveryID)
                             .put("agent_id", agentID)
                             .put("peer", value.optString("sender", "未知号码"))
-                            .put("body", value.optString("content", ""))
+                            .put("body", unpadded(value.optString("content", "")))
                             .put("timestamp", value.optString("timestamp",
                                     Instant.now().toString()))
                             .put("sim_slot", value.optString("sim_slot", ""))
@@ -162,6 +162,14 @@ public final class MessageStore {
         synchronized (LOCK) {
             preferences.edit().remove(RECORDS).apply();
         }
+    }
+
+    /** Carrier PDUs can append NUL padding; never show or store it. */
+    private static String unpadded(String text) {
+        if (text == null) return "";
+        int end = text.length();
+        while (end > 0 && text.charAt(end - 1) == '\0') end--;
+        return end == text.length() ? text : text.substring(0, end);
     }
 
     private static boolean contains(List<JSONObject> records, String id) {

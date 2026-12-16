@@ -1,7 +1,9 @@
 # AirSIM Android 远程客户端 1.0.1 正式版
 
 日期：2026-12-16。仅发布 `AirSIM.apk`，不随本次发布主机 APK、Worker 或 Linux Agent。
-状态：源码与 release APK 构建验证完成，尚未推送或发布 GitHub Release。
+
+- 发布：[`airsim-remote-v1.0.1`](https://github.com/GameXG/AirSIM/releases/tag/airsim-remote-v1.0.1)（Latest，非 prerelease）
+- 资产：`AirSIM.apk`，1,815,123 bytes，SHA-256 `1b1d7b9e4a92b1f0ffb270aa0f6fd69169cc4707e06967fbc4f05c7cfece421a`
 
 ## 本版修复：无法发短信
 
@@ -44,7 +46,7 @@
 - 版本：`1.0.1 (9)`，release 变体、`debuggable=false`。
 - 沿用 `CN=AirSIM Remote Debug` 签名，1.0.0 可通过应用内更新或直接覆盖安装，保留配对、
   E2E key、短信历史和录音。
-- 发布 tag `airsim-remote-v1.0.1` 后，已安装 1.0.0 的用户会在检查更新时发现并下载。
+- 已发布 tag `airsim-remote-v1.0.1`；已安装 1.0.0 的用户在检查更新时即可发现并下载。
 - 需要同步部署当前 `push-relay-worker`（含 0.9.11 SMS 去重和客户端队列）；主机的短信
   权限与默认短信 SIM 仍需在安卓端配置。
 

@@ -17,9 +17,9 @@ Android 主机的通话、短信和 PCM 音频；支持自动／仅局域网／�
 Relay 声明 `android_client_events=1` 时默认填入作者 Relay，否则保持空白并展示原因；
 同步上游 `pairing_client_id`、`device_name`、409 `call_in_progress` 与短信尾部 NUL 清理。
 1.0.0 已发布 GitHub 正式版（GitHub 直装渠道，release 变体、`debuggable=false`，沿用
-`CN=AirSIM Remote Debug` 签名以保留 0.2.0 覆盖升级）；1.0.1 构建验证完成但尚未推送或
-发布新 Release，未部署 Relay、未发布主机 APK 或新 Agent。真机运营商通话、Relay 短信、
-E2E 解密、录音播放、锁屏全屏、双卡短信和 OEM 双向音频仍待验收。
+`CN=AirSIM Remote Debug` 签名以保留 0.2.0 覆盖升级）；1.0.1 已发布 GitHub 正式版并推送
+main，未部署 Relay、未发布主机 APK 或新 Agent。真机运营商通话、Relay 短信、E2E 解密、
+录音播放、锁屏全屏、双卡短信和 OEM 双向音频仍待验收。
 
 2026-10-31 发布准备：Apps `v0.9.8.20`，Android `0.9.8.20 (125)`、iOS／Watch／Live Activity `0.9.8 (152)`，见 `docs/releases/0.9.8.20.md`。用户授权本轮提交推送 VoBLE、GitHub Release 与 TestFlight 上传；不部署 Worker、不发布 Linux Agent、不改变现有 Latest 标记。TestFlight 必须使用 production APNs，上传／处理／外测状态分开记录。以下版本和授权仅为历史记录，不能扩展未来任务权限。
 

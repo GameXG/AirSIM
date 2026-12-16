@@ -31,10 +31,10 @@ cleanup. When no Relay is saved, settings probes the author Relay /healthz and p
 https://airsim-push.remotepilot.site only if it advertises capabilities.android_client_events=1;
 otherwise it stays blank and shows the reason, and manual Relay input always overrides.
 Upstream kai-wu-cortex/AirSIM develop
-(0.9.11, iOS 218 / Android 157) is merged. Version 1.0.1 was built and verified but was
-not pushed or released; this source change was not installed, released, or deployed;
-operator calls, Relay SMS, lock-screen full screen, dual-SIM SMS, and OEM two-way audio
-still need physical acceptance.
+(0.9.11, iOS 218 / Android 157) is merged. Version 1.0.1 is published as GitHub Release
+airsim-remote-v1.0.1 and main was pushed; it was not installed or deployed. Operator calls,
+Relay SMS, lock-screen full screen, dual-SIM SMS, and OEM two-way audio still need
+physical acceptance.
 
 2026-10-31 release preparation: Apps v0.9.8.20, Android 0.9.8.20 (125), iOS/Watch/Live Activity 0.9.8 (152). See docs/releases/0.9.8.20.md. This turn authorizes committing/pushing VoBLE, GitHub Release and TestFlight upload, not Worker deployment or Linux Agent release. Preserve the existing Latest marker. Use production APNs for TestFlight; upload, processing, beta review and tester availability are separate. Historical authorization below does not authorize future operations.
 

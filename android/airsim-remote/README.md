@@ -8,7 +8,7 @@
 android/airsim-remote/build/android/AirSIM.apk
 ```
 
-当前源码版本 `1.0.1 (9)` 为 GitHub 直装渠道：release 变体、`debuggable=false`，但沿用现有
+当前 `1.0.1 (9)` 为 GitHub 直装正式版：release 变体、`debuggable=false`，但沿用现有
 `CN=AirSIM Remote Debug` 签名，让已安装的 1.0.0／0.2.0 能保留数据覆盖升级；它不是
 Google Play／应用商店发布包。1.0.1 同步上游 0.9.11（配对记录、加密短信与多地址监听），
 并把 Relay 模式的拨号、短信、DTMF 和结果查询切到 `/v2/commands/*`：显式携带
@@ -17,7 +17,7 @@ Google Play／应用商店发布包。1.0.1 同步上游 0.9.11（配对记录�
 `capabilities.android_client_events=1` 时才默认填入
 `https://airsim-push.remotepilot.site`，否则保持空白并展示实际不可用原因；用户随时可
 手动填写其他 Relay 覆盖。作者当前线上 Relay 尚未声明该能力，因此不会默认填入。
-1.0.0 仍是当前已发布的 GitHub Release，1.0.1 尚未发布。
+1.0.1 已发布 GitHub Release `airsim-remote-v1.0.1`。
 
 ## 与主机端的关系
 

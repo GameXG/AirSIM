@@ -136,8 +136,8 @@ Android 14 机型、运营商或 OEM 音频均已验收。
 SIM 自检；0.2.1 增加 GitHub Releases 更新检查、`dataSync` 前台下载和系统覆盖安装；
 0.2.2 增加默认关闭的分轨通话录音，复用现有 `microphone` 通话前台服务并写入本机私有
 目录；1.0.0 为 GitHub 直装正式版（release 变体、不可调试，沿用现有签名）；1.0.1
-同步上游 0.9.11 并用 Relay v2 命令路由与主机短信回执修复 Relay 模式无法发短信，源码与
-APK 验证完成但尚未发布。Android 不使用 APNs，后台唤醒仍依赖前台服务。构建与使用见
+已发布 GitHub Release，同步上游 0.9.11 并用 Relay v2 命令路由与主机短信回执修复 Relay
+模式无法发短信。Android 不使用 APNs，后台唤醒仍依赖前台服务。构建与使用见
 [Android 远程客户端](../android/airsim-remote/README.md)。
 
 ## 相关文档

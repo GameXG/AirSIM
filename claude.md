@@ -19,9 +19,9 @@ Releases 检查、`dataSync` 后台下载和系统 `PackageInstaller` 覆盖安�
 需要新版 Worker 的 `/v1/client/events` 队列
 （含加密信封）、无 APNs token 的 Android 注册和 `e2e_sms` 能力。
 1.0.0 已发布 GitHub 正式版（GitHub 直装渠道，release 变体、`debuggable=false`，沿用
-`CN=AirSIM Remote Debug` 签名以保留 0.2.0 覆盖升级）；1.0.1 源码与 APK 构建验证完成但
-尚未推送或发布新 Release，未部署 Relay、未发布主机 APK 或新 Agent。真机通话、Relay
-短信发送、E2E 解密、录音播放、锁屏全屏、双卡短信和 OEM 双向音频仍待验收。
+`CN=AirSIM Remote Debug` 签名以保留 0.2.0 覆盖升级）；1.0.1 已发布 GitHub 正式版并推送
+main，未部署 Relay、未发布主机 APK 或新 Agent。真机通话、Relay 短信发送、E2E 解密、
+录音播放、锁屏全屏、双卡短信和 OEM 双向音频仍待验收。
 
 2026-10-31 发布准备：Apps `v0.9.8.20`，Android `0.9.8.20 (125)`、Apple `0.9.8 (152)`，见 `docs/releases/0.9.8.20.md`。本轮授权提交推送 VoBLE、GitHub Release 与 TestFlight 上传；不部署 Worker、不发布 Linux Agent、不改变现有 Latest 标记。TestFlight 使用 production APNs，上传／处理／外测可用分别核实。下文旧候选与授权仅为历史记录。
 

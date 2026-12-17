@@ -31,7 +31,12 @@ SHA-256 `901ebb3bdadbf7a401bd5b755ab8006478afbe41119dcb7d4ba18123d248c4b3`），
 两栏独立滚动并保留选中项与草稿；短信页新增「新短信」可向任意收件人号码发送短信并保存
 本地会话；更新不再预查或跳转安装未知应用设置页，交给系统 `PackageInstaller` 提示权限，Android 17
 QPR2+ 支持内联「仅本次允许」临时授权；旧 Android 仍由系统安装器引导设置，1.0.2 首次
-升级到 1.0.3 仍走旧流程。真机运营商通话、Relay 短信、新号码短信、E2E 解密、录音播放、
+升级到 1.0.3 仍走旧流程。`1.0.4 (12)` 已发布 GitHub Release `airsim-remote-v1.0.4`
+（`AirSIM.apk` 1,827,411 bytes，SHA-256
+`9f14759ac04cbed600f20df3d1fabfe845768acbb74d126346e261f6729c2fd2`），未安装、未部署
+Worker：修复折叠屏展开 ≥600dp 时左侧保留菜单栏，右侧内容区随菜单切换并分为等宽两栏
+（通话左最近通话／右通话功能，其它菜单同格式），紧凑窗口仍为底部导航单栏。
+真机运营商通话、Relay 短信、新号码短信、E2E 解密、录音播放、
 锁屏全屏、双卡短信、折叠屏真机、更新临时授权回收和 OEM 双向音频仍待验收。
 
 2026-10-31 发布准备：Apps `v0.9.8.20`，Android `0.9.8.20 (125)`、iOS／Watch／Live Activity `0.9.8 (152)`，见 `docs/releases/0.9.8.20.md`。用户授权本轮提交推送 VoBLE、GitHub Release 与 TestFlight 上传；不部署 Worker、不发布 Linux Agent、不改变现有 Latest 标记。TestFlight 必须使用 production APNs，上传／处理／外测状态分开记录。以下版本和授权仅为历史记录，不能扩展未来任务权限。

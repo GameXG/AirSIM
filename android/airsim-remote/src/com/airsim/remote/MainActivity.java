@@ -327,11 +327,11 @@ public final class MainActivity extends Activity {
             LinearLayout rightRoot = new LinearLayout(this);
             rightRoot.setOrientation(LinearLayout.VERTICAL);
             rightRoot.setPadding(0, 0, 0, Ui.dp(this, 20));
-            rightRoot.addView(Ui.title(this, "通话"));
+            rightRoot.addView(Ui.title(this, "通话功能"));
             rightRoot.addView(connection, Ui.top(this, 12));
             rightRoot.addView(activeCard, Ui.top(this, 10));
             rightRoot.addView(dial, Ui.top(this, 10));
-            return splitPage(Ui.scroll(this, leftRoot), Ui.scroll(this, rightRoot), 0.42f, 0.58f);
+            return splitPage(Ui.scroll(this, leftRoot), Ui.scroll(this, rightRoot));
         }
         LinearLayout root = Ui.mainPageRoot(this);
         root.addView(Ui.title(this, "通话"));
@@ -343,16 +343,16 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Two-pane wrapper: panes are independently scrollable and split by a
-     * subtle divider, while outer padding keeps them inside the readable area.
+     * Two equal-width panes: each side scrolls independently and a subtle
+     * divider separates them inside the readable content area.
      */
-    private View splitPage(View left, View right, float leftWeight, float rightWeight) {
+    private View splitPage(View left, View right) {
         LinearLayout split = new LinearLayout(this);
         split.setOrientation(LinearLayout.HORIZONTAL);
         int side = Math.max(14, AdaptiveLayout.mainSidePaddingDp(Ui.windowWidthDp(this)));
         split.setPadding(Ui.dp(this, side), Ui.dp(this, 4), Ui.dp(this, side), 0);
         split.addView(left, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, leftWeight));
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         View divider = new View(this);
         divider.setBackgroundColor(Ui.BORDER);
         LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(
@@ -363,7 +363,7 @@ public final class MainActivity extends Activity {
         dividerParams.rightMargin = Ui.dp(this, 10);
         split.addView(divider, dividerParams);
         split.addView(right, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, rightWeight));
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         return split;
     }
 
@@ -397,7 +397,7 @@ public final class MainActivity extends Activity {
             messagesDetailPane = new LinearLayout(this);
             messagesDetailPane.setOrientation(LinearLayout.VERTICAL);
             showMessagesDetail();
-            return splitPage(leftRoot, messagesDetailPane, 0.42f, 0.58f);
+            return splitPage(leftRoot, messagesDetailPane);
         }
         LinearLayout root = Ui.mainPageRoot(this);
         LinearLayout heading = Ui.row(this);
@@ -524,7 +524,7 @@ public final class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
             deviceDetailPane = new LinearLayout(this);
             deviceDetailPane.setOrientation(LinearLayout.VERTICAL);
-            return splitPage(leftRoot, deviceDetailPane, 0.42f, 0.58f);
+            return splitPage(leftRoot, deviceDetailPane);
         }
         LinearLayout root = Ui.mainPageRoot(this);
         root.addView(Ui.title(this, "设备"));
@@ -555,7 +555,7 @@ public final class MainActivity extends Activity {
             rightRoot.addView(Ui.title(this, "工具与设备"));
             rightRoot.addView(Ui.overline(this, "录音、更新与关于"), Ui.top(this, 12));
             rightRoot.addView(tools, Ui.top(this, 8));
-            return splitPage(Ui.scroll(this, leftRoot), Ui.scroll(this, rightRoot), 0.56f, 0.44f);
+            return splitPage(Ui.scroll(this, leftRoot), Ui.scroll(this, rightRoot));
         }
         LinearLayout root = Ui.mainPageRoot(this);
         root.addView(Ui.title(this, "设置"));
@@ -1554,7 +1554,7 @@ public final class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "1.0.3";
+            return "1.0.4";
         }
     }
 

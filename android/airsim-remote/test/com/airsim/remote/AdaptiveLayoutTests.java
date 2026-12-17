@@ -7,9 +7,11 @@ public final class AdaptiveLayoutTests {
         check(!AdaptiveLayout.isExpanded(599), "below 600dp stays compact");
         check(AdaptiveLayout.isExpanded(600), "600dp is expanded");
         check(AdaptiveLayout.isExpanded(840), "unfolded inner screen is expanded");
-        check(!AdaptiveLayout.useSideRail(840),
-                "fold inner-screen width is kept for two content panes");
-        check(AdaptiveLayout.useSideRail(1000), "tablet width may use the side rail");
+        check(!AdaptiveLayout.useSideRail(599), "compact windows use bottom navigation");
+        check(AdaptiveLayout.useSideRail(600), "expanded foldable keeps the left menu rail");
+        check(AdaptiveLayout.useSideRail(840),
+                "unfolded inner screen keeps the left menu rail beside two panes");
+        check(AdaptiveLayout.useSideRail(1000), "tablet width uses the side rail");
 
         int compactSide = AdaptiveLayout.sidePaddingDp(360, 760);
         check(compactSide >= 16, "compact padding keeps content off edges");
@@ -22,7 +24,9 @@ public final class AdaptiveLayoutTests {
                         == AdaptiveLayout.MAIN_CONTENT_MAX_DP,
                 "main content width accounts for the navigation rail");
         check(AdaptiveLayout.mainSidePaddingDp(700) >= 18,
-                "fold inner screen keeps normal padding");
+                "fold inner screen keeps normal padding beside the rail");
+        check(AdaptiveLayout.mainSidePaddingDp(600) >= 18,
+                "600dp expanded main content still has side padding beside the rail");
 
         check(AdaptiveLayout.twoPaneCall(600), "call screen uses two panes when wide");
         check(!AdaptiveLayout.twoPaneCall(599), "call screen stays single column when narrow");

@@ -145,8 +145,11 @@ SIM 自检；0.2.1 增加 GitHub Releases 更新检查、`dataSync` 前台下载
 Release：宽屏使用真正左右双栏（通话左最近通话／右拨号，短信左列表／右会话或新短信，
 设备左列表／右详情，设置左权限连接／右工具；侧边导航仅 ≥1000dp）；短信页新增「新短信」
 可向任意号码发送短信；更新不再预先跳转「安装未知应用」设置页，改由系统
-`PackageInstaller` 提示权限，Android 17 QPR2+ 可选「仅本次允许」临时授权。Android 不使用
-APNs，后台唤醒仍依赖前台服务。构建与使用见
+`PackageInstaller` 提示权限，Android 17 QPR2+ 可选「仅本次允许」临时授权；详见
+[发布说明](releases/airsim-remote-1.0.3.md)。`1.0.4 (12)` 已发布 GitHub Release：修复
+折叠屏展开（≥600dp）时左侧保留菜单栏，右侧内容区随菜单切换并分为等宽两栏（通话左最近
+通话／右通话功能，其它菜单同格式），紧凑窗口仍为底部导航和单栏；详见
+[发布说明](releases/airsim-remote-1.0.4.md)。Android 不使用 APNs，后台唤醒仍依赖前台服务。构建与使用见
 [Android 远程客户端](../android/airsim-remote/README.md)。
 
 ## 相关文档

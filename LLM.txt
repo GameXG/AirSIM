@@ -54,7 +54,15 @@ removes the pre-download install-permission pre-check and Settings redirect; it 
 system PackageInstaller prompt handle REQUEST_INSTALL_PACKAGES, enabling Android 17 QPR2+
 inline Only-this-time temporary grants instead of forcing persistent unknown-source access
 (older Android keeps the system installer's Settings hand-off). Existing 1.0.2 still uses
-its old flow for the first update to 1.0.3. Upstream kai-wu-cortex/AirSIM develop
+its old flow for the first update to 1.0.3. Version 1.0.4 is published as GitHub Release
+airsim-remote-v1.0.4 (AirSIM.apk 1,827,411 bytes, SHA-256
+9f14759ac04cbed600f20df3d1fabfe845768acbb74d126346e261f6729c2fd2; not installed, Relay not
+deployed, not physically verified on a foldable) and fixes the expanded foldable layout:
+at >=600dp the navigation rail stays on the far left, the right content area changes with
+the selected menu and is split into two equal-width independently scrolling panes (Calls:
+recent calls | call functions; Messages, Devices and Settings use the same two-column
+format), while compact windows <600dp keep bottom navigation and single-column content.
+Upstream kai-wu-cortex/AirSIM develop
 (0.9.11, iOS 218 / Android 157) is merged. Operator calls, Relay SMS, lock-screen full
 screen, dual-SIM SMS, OEM two-way audio and real foldable hardware still need physical
 acceptance.

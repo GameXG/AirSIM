@@ -37,6 +37,18 @@ public final class Ui {
         return Math.round(context.getResources().getDisplayMetrics().density * value);
     }
 
+    /** Current app window width directly from Android's configuration. */
+    public static int windowWidthDp(Context context) {
+        int width = context.getResources().getConfiguration().screenWidthDp;
+        if (width > 0) return width;
+        return Math.round(context.getResources().getDisplayMetrics().widthPixels
+                / context.getResources().getDisplayMetrics().density);
+    }
+
+    public static boolean isExpanded(Context context) {
+        return AdaptiveLayout.isExpanded(windowWidthDp(context));
+    }
+
     public static GradientDrawable rounded(int fill, int radiusDp, int stroke, int strokeDp,
                                            Context context) {
         GradientDrawable drawable = new GradientDrawable();
@@ -54,10 +66,27 @@ public final class Ui {
         return card;
     }
 
+    /** Form/detail page centered at a readable width on fold inner screens. */
     public static LinearLayout pageRoot(Context context) {
+        return pageRoot(context, AdaptiveLayout.FORM_CONTENT_MAX_DP, false);
+    }
+
+    /** MainActivity page, leaving room for a side navigation rail when expanded. */
+    public static LinearLayout mainPageRoot(Context context) {
+        return pageRoot(context, AdaptiveLayout.MAIN_CONTENT_MAX_DP, true);
+    }
+
+    public static LinearLayout pageRoot(Context context, int maxContentDp, boolean withRail) {
+        int width = windowWidthDp(context);
+        if (withRail && AdaptiveLayout.isExpanded(width)) {
+            width = Math.max(0, width - AdaptiveLayout.NAV_RAIL_WIDTH_DP);
+        }
+        int side = Math.max(18,
+                AdaptiveLayout.sidePaddingDp(width, maxContentDp));
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(context, 18), dp(context, 16), dp(context, 18), dp(context, 28));
+        root.setPadding(dp(context, side), dp(context, 16), dp(context, side),
+                dp(context, 28));
         return root;
     }
 
@@ -181,13 +210,26 @@ public final class Ui {
         return params;
     }
 
+    public interface SystemBarInsetsListener {
+        void onInsets(Insets bars, Insets ime);
+    }
+
     public static void applySystemBars(Activity activity, View root) {
+        applySystemBars(activity, root, null);
+    }
+
+    public static void applySystemBars(Activity activity, View root,
+                                       SystemBarInsetsListener listener) {
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             activity.getWindow().setDecorFitsSystemWindows(false);
             root.setOnApplyWindowInsetsListener((view, insets) -> {
-                Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+                // Include display cutouts so landscape foldables and cover
+                // screens do not put controls under a camera cutout.
+                Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout());
                 Insets ime = insets.getInsets(WindowInsets.Type.ime());
                 view.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
+                if (listener != null) listener.onInsets(bars, ime);
                 return insets;
             });
         }

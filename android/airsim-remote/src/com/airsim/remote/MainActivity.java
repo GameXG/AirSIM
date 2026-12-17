@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -21,6 +22,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -75,7 +77,7 @@ public final class MainActivity extends Activity {
     private EditText relayUrlInput;
     private TextView relayStatus;
     private TextView relaySelfTest;
-    private volatile String authorRelayDefaultUrl = "";
+    private volatile String authorRelayDefaultUrl = CloudIdentity.AUTHOR_RELAY_URL;
     private volatile String authorRelayProbeReport = "";
     private volatile boolean authorRelayProbeStarted;
     private String lastMessagesSignature;
@@ -107,14 +109,17 @@ public final class MainActivity extends Activity {
     }
 
     private View buildShell() {
+        boolean expanded = Ui.isExpanded(this);
+        navItems.clear();
         LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        root.setOrientation(expanded ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         root.setBackgroundColor(Ui.BG);
         Ui.applySystemBars(this, root);
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
-        header.setPadding(Ui.dp(this, 20), Ui.dp(this, 16), Ui.dp(this, 20), Ui.dp(this, 10));
+        header.setPadding(Ui.dp(this, expanded ? 28 : 20), Ui.dp(this, 16),
+                Ui.dp(this, expanded ? 28 : 20), Ui.dp(this, 10));
         header.addView(Ui.overline(this, "AIRSIM REMOTE"));
         TextView title = Ui.label(this, "AirSIM", 30, Ui.TEXT, Gravity.START);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -125,23 +130,44 @@ public final class MainActivity extends Activity {
         subtitle = Ui.label(this, "尚未配对", 13, Ui.MUTED, Gravity.START);
         statusRow.addView(subtitle);
         header.addView(statusRow, Ui.top(this, 5));
-        root.addView(header);
 
         content = new FrameLayout(this);
-        root.addView(content, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
         bottomBar = new LinearLayout(this);
-        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
-        bottomBar.setGravity(Gravity.CENTER);
-        bottomBar.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 8));
         bottomBar.setBackgroundColor(Color.rgb(10, 19, 31));
+        if (expanded) {
+            bottomBar.setOrientation(LinearLayout.VERTICAL);
+            bottomBar.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            bottomBar.setPadding(Ui.dp(this, 6), Ui.dp(this, 16),
+                    Ui.dp(this, 6), Ui.dp(this, 10));
+        } else {
+            bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+            bottomBar.setGravity(Gravity.CENTER);
+            bottomBar.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
+                    Ui.dp(this, 8), Ui.dp(this, 8));
+        }
         addNav(Page.CALLS, "通话", android.R.drawable.ic_menu_call);
         addNav(Page.MESSAGES, "短信", android.R.drawable.sym_action_chat);
         addNav(Page.DEVICES, "设备", android.R.drawable.stat_sys_data_bluetooth);
         addNav(Page.SETTINGS, "设置", android.R.drawable.ic_menu_preferences);
-        root.addView(bottomBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 72)));
+
+        if (expanded) {
+            root.addView(bottomBar, new LinearLayout.LayoutParams(
+                    Ui.dp(this, AdaptiveLayout.NAV_RAIL_WIDTH_DP),
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            LinearLayout main = new LinearLayout(this);
+            main.setOrientation(LinearLayout.VERTICAL);
+            main.addView(header);
+            main.addView(content, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            root.addView(main, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        } else {
+            root.addView(header);
+            root.addView(content, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            root.addView(bottomBar, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 72)));
+        }
         return root;
     }
 
@@ -150,11 +176,22 @@ public final class MainActivity extends Activity {
         item.setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0);
         item.setCompoundDrawableTintList(ColorStateList.valueOf(Ui.MUTED));
         item.setCompoundDrawablePadding(Ui.dp(this, 4));
-        item.setPadding(Ui.dp(this, 6), Ui.dp(this, 5), Ui.dp(this, 6), Ui.dp(this, 3));
+        if (Ui.isExpanded(this)) {
+            item.setPadding(Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 8));
+        } else {
+            item.setPadding(Ui.dp(this, 6), Ui.dp(this, 5), Ui.dp(this, 6), Ui.dp(this, 3));
+        }
         item.setOnClickListener(ignored -> showPage(target));
         navItems.put(target, item);
-        bottomBar.addView(item, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        if (Ui.isExpanded(this)) {
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 76));
+            if (target == Page.CALLS) params.topMargin = Ui.dp(this, 6);
+            bottomBar.addView(item, params);
+        } else {
+            bottomBar.addView(item, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        }
     }
 
     private void showPage(Page target) {
@@ -206,7 +243,7 @@ public final class MainActivity extends Activity {
     }
 
     private View callsPage() {
-        LinearLayout root = Ui.pageRoot(this);
+        LinearLayout root = Ui.mainPageRoot(this);
         root.addView(Ui.title(this, "通话"));
 
         LinearLayout connection = Ui.card(this);
@@ -266,7 +303,7 @@ public final class MainActivity extends Activity {
     }
 
     private View messagesPage() {
-        LinearLayout root = Ui.pageRoot(this);
+        LinearLayout root = Ui.mainPageRoot(this);
         LinearLayout heading = Ui.row(this);
         heading.addView(Ui.title(this, "短信"), Ui.weight());
         TextView refresh = Ui.secondaryButton(this, "刷新");
@@ -285,7 +322,7 @@ public final class MainActivity extends Activity {
     }
 
     private View devicesPage() {
-        LinearLayout root = Ui.pageRoot(this);
+        LinearLayout root = Ui.mainPageRoot(this);
         root.addView(Ui.title(this, "设备"));
         root.addView(Ui.description(this, "一个 AirSIM 远程客户端可保存多台安卓主机；"
                 + "拨号和短信使用当前选中的设备。"), Ui.top(this, 6));
@@ -300,7 +337,7 @@ public final class MainActivity extends Activity {
     }
 
     private View settingsPage() {
-        LinearLayout root = Ui.pageRoot(this);
+        LinearLayout root = Ui.mainPageRoot(this);
         root.addView(Ui.title(this, "设置"));
         root.addView(Ui.overline(this, "连接与权限"), Ui.top(this, 14));
         settingsPermissions = new LinearLayout(this);
@@ -660,14 +697,14 @@ public final class MainActivity extends Activity {
         boolean defaultReady = cloudUrl.isEmpty() && !authorRelayDefaultUrl.isEmpty();
         relayStatus = Ui.label(this, cloud.configured()
                         ? "已配置 · " + (cloudHost == null ? cloudUrl : cloudHost)
-                        : defaultReady ? "未保存 · 已填入作者 Relay" : "未配置",
+                        : defaultReady ? "未保存 · 已填入官方 Relay" : "未配置",
                 15, cloud.configured() ? Ui.ACCENT : Ui.WARNING, Gravity.START);
         cloudCard.addView(relayStatus, Ui.top(this, 5));
         cloudCard.addView(Ui.label(this, cloud.configured()
                         ? "本机拥有独立 Relay 身份 " + cloud.deviceIdHint()
                         + "。配对时主机会按这个身份上报来电、短信和命令。"
                         : defaultReady
-                        ? "检测到作者 Relay 支持 Android 客户端，已默认填入；"
+                        ? "已默认填入官方 Relay（作者服务）；"
                         + "保存并注册后再重新配对主机。也可以改成自己的 Relay。"
                         : "像 iPhone 一样配置 Relay 地址并注册本机身份；"
                         + "保存后再重新配对主机。",
@@ -707,7 +744,7 @@ public final class MainActivity extends Activity {
                 ? "Relay 使用本机配置的自建／Cloudflare Relay 身份，不会在通话中切换。"
                 : new CloudRelayStore(this).configured()
                 ? "主机尚未接管本机 Relay 身份（或地址已变更）；请到「配对新设备」重新配对。"
-                : "尚未配置云端 Relay；请在上方保存地址并重新配对主机，否则只能使用局域网。"),
+                : "尚未保存云端 Relay；请在上方保存地址并重新配对主机，否则只能使用局域网。"),
                 Ui.top(this, 4));
         LinearLayout modeRow = Ui.row(this);
         String modeValue = activeHost == null ? "auto" : activeHost.connectionMode;
@@ -742,38 +779,31 @@ public final class MainActivity extends Activity {
 
     private void probeAuthorRelayDefault() {
         new Thread(() -> {
-            String defaultUrl = "";
             String report;
             try {
                 RelayApi.Health health = RelayApi.health(CloudIdentity.AUTHOR_RELAY_URL);
-                defaultUrl = CloudIdentity.defaultRelayUrl(health);
-                if (!defaultUrl.isEmpty()) {
-                    report = "作者 Relay v" + health.version
-                            + " 已声明 android_client_events，已默认填入；"
+                if (health.androidClientEvents) {
+                    report = "官方 Relay v" + health.version
+                            + " 已声明 android_client_events，地址已默认填入；"
                             + "保存并注册后重新配对主机。";
                 } else {
-                    report = "作者 Relay v" + health.version
-                            + " 尚未声明 android_client_events 能力，未设为默认；"
-                            + "请填写自己的 Relay。";
+                    report = "官方 Relay v" + health.version
+                            + " 尚未声明 android_client_events 能力；地址已默认填入，"
+                            + "保存时若注册失败请稍后重试或填写自建 Relay。";
                 }
             } catch (Exception failure) {
-                report = "作者 Relay 不可用：" + relayMessage(failure)
-                        + "；未设为默认，请填写自己的 Relay。";
+                report = "官方 Relay 暂不可达：" + relayMessage(failure)
+                        + "；地址已默认填入，可稍后保存重试或填写自建 Relay。";
             }
-            String finalDefaultUrl = defaultUrl;
             String finalReport = report;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                authorRelayDefaultUrl = finalDefaultUrl;
                 authorRelayProbeReport = finalReport;
-                if (relayUrlInput == null) return;
                 boolean configured = new CloudRelayStore(this).configured();
                 if (configured) return;
-                String current = relayUrlInput.getText().toString().trim();
-                if (current.isEmpty()) relayUrlInput.setText(finalDefaultUrl);
                 if (relaySelfTest != null) relaySelfTest.setText(finalReport);
-                if (relayStatus != null && !finalDefaultUrl.isEmpty()) {
-                    relayStatus.setText("未保存 · 已填入作者 Relay");
+                if (relayStatus != null) {
+                    relayStatus.setText("未保存 · 已填入官方 Relay");
                 }
             });
         }, "airsim-relay-default-probe").start();
@@ -1192,7 +1222,7 @@ public final class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "1.0.1";
+            return "1.0.2";
         }
     }
 
@@ -1200,12 +1230,63 @@ public final class MainActivity extends Activity {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        rebuildForWindowChange();
+    }
+
+    /**
+     * Fold/unfold, rotation and split-screen changes must not drop the current
+     * page or what the user typed. With configChanges declared the activity is
+     * reused, so rebuild the shell for the new window width and restore drafts.
+     */
+    private void rebuildForWindowChange() {
+        if (hosts == null) return;
+        String dialDraft = dialNumber == null ? null : dialNumber.getText().toString();
+        int dialSelection = dialNumber == null ? 0 : dialNumber.getSelectionStart();
+        String relayDraft = relayUrlInput == null ? null : relayUrlInput.getText().toString();
+        int scrollY = currentScrollY();
+        setContentView(buildShell());
+        showPage(page);
+        if (dialDraft != null && dialNumber != null) {
+            dialNumber.setText(dialDraft);
+            dialNumber.setSelection(Math.max(0, Math.min(dialSelection, dialDraft.length())));
+        }
+        if (relayDraft != null && relayUrlInput != null) {
+            relayUrlInput.setText(relayDraft);
+        }
+        restoreScrollY(scrollY);
+        refreshHeader();
+        refreshPage();
+    }
+
+    private int currentScrollY() {
+        if (content == null || content.getChildCount() == 0) return 0;
+        View child = content.getChildAt(0);
+        return child instanceof ScrollView ? ((ScrollView) child).getScrollY() : 0;
+    }
+
+    private void restoreScrollY(int scrollY) {
+        if (scrollY <= 0 || content == null || content.getChildCount() == 0) return;
+        View child = content.getChildAt(0);
+        if (!(child instanceof ScrollView)) return;
+        ScrollView scroll = (ScrollView) child;
+        scroll.post(() -> scroll.scrollTo(0, scrollY));
+    }
+
     @Override protected void onResume() {
         super.onResume();
         if (hosts.active() != null) RemoteConnectionService.start(this);
         handler.removeCallbacks(refreshTask);
         handler.post(refreshTask);
-        if (page == Page.SETTINGS) showPage(Page.SETTINGS);
+        if (page == Page.SETTINGS) {
+            String relayDraft = relayUrlInput == null
+                    ? null : relayUrlInput.getText().toString();
+            showPage(Page.SETTINGS);
+            if (relayDraft != null && relayUrlInput != null) {
+                relayUrlInput.setText(relayDraft);
+            }
+        }
         if (UpdateManager.resumePending(this) != null) toast("继续下载更新…");
         handler.postDelayed(this::maybeCheckUpdates, 800);
     }

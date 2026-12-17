@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
@@ -14,6 +15,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -69,6 +71,7 @@ public final class CallActivity extends Activity {
     private boolean audioStarted;
     private boolean ending;
     private boolean sawActive;
+    private boolean keypadVisible;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -119,34 +122,48 @@ public final class CallActivity extends Activity {
     }
 
     private View buildPage() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setBackgroundColor(Color.rgb(4, 10, 18));
-        Ui.applySystemBars(this, root);
+        int widthDp = Ui.windowWidthDp(this);
+        boolean twoPane = AdaptiveLayout.twoPaneCall(widthDp);
+        int sideDp = Math.max(AdaptiveLayout.CALL_SIDE_PADDING_DP,
+                AdaptiveLayout.sidePaddingDp(widthDp, AdaptiveLayout.CALL_MAX_DP));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(Color.rgb(4, 10, 18));
+        Ui.applySystemBars(this, scroll, (bars, ime) -> {
+            int availablePx = getResources().getDisplayMetrics().widthPixels
+                    - bars.left - bars.right;
+            int availableDp = Math.round(availablePx
+                    / getResources().getDisplayMetrics().density);
+            resizeKeypad(availableDp, twoPane);
+        });
 
         LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setGravity(Gravity.CENTER_HORIZONTAL);
-        content.setPadding(Ui.dp(this, 24), Ui.dp(this, 42), Ui.dp(this, 24), Ui.dp(this, 32));
-        root.addView(content, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        content.setOrientation(twoPane ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(Ui.dp(this, sideDp), Ui.dp(this, 28),
+                Ui.dp(this, sideDp), Ui.dp(this, 24));
+        scroll.addView(content, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setGravity(Gravity.CENTER_HORIZONTAL);
         phaseTitle = Ui.label(this, "AirSIM 通话", 17, Ui.MUTED, Gravity.CENTER);
-        content.addView(phaseTitle);
+        info.addView(phaseTitle);
         numberView = Ui.label(this, fallbackNumber.isEmpty() ? "正在获取通话…" : fallbackNumber,
                 34, Ui.TEXT, Gravity.CENTER);
         numberView.setTypeface(Typeface.DEFAULT_BOLD);
-        content.addView(numberView, Ui.top(this, 10));
+        info.addView(numberView, Ui.top(this, 10));
         phaseDetail = Ui.label(this, "", 14, Ui.MUTED, Gravity.CENTER);
-        content.addView(phaseDetail, Ui.top(this, 8));
+        info.addView(phaseDetail, Ui.top(this, 8));
         timerView = Ui.label(this, "", 16, Ui.ACCENT, Gravity.CENTER);
-        content.addView(timerView, Ui.top(this, 9));
+        info.addView(timerView, Ui.top(this, 9));
         audioStatus = Ui.label(this, "", 12, Ui.MUTED, Gravity.CENTER);
-        content.addView(audioStatus, Ui.top(this, 6));
+        info.addView(audioStatus, Ui.top(this, 6));
         recordingStatus = Ui.label(this, "", 12, Ui.WARNING, Gravity.CENTER);
         recordingStatus.setVisibility(View.GONE);
-        content.addView(recordingStatus, Ui.top(this, 6));
+        info.addView(recordingStatus, Ui.top(this, 6));
         recordingButton = Ui.secondaryButton(this, "停止录音");
         recordingButton.setVisibility(View.GONE);
         recordingButton.setOnClickListener(ignored -> {
@@ -154,30 +171,26 @@ public final class CallActivity extends Activity {
             toast("录音已停止");
             update(new JSONObject());
         });
-        content.addView(recordingButton, Ui.top(this, 6));
+        info.addView(recordingButton, Ui.top(this, 6));
 
-        LinearLayout spacer = new LinearLayout(this);
-        content.addView(spacer, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout actionsArea = new LinearLayout(this);
+        actionsArea.setOrientation(LinearLayout.VERTICAL);
+        actionsArea.setGravity(Gravity.CENTER_HORIZONTAL);
 
         keypad = buildKeypad();
-        keypad.setVisibility(View.GONE);
-        content.addView(keypad, Ui.top(this, 8));
+        keypad.setVisibility(keypadVisible ? View.VISIBLE : View.GONE);
+        actionsArea.addView(keypad, Ui.top(this, 8));
 
         incomingActions = Ui.row(this);
         incomingActions.setGravity(Gravity.CENTER);
         TextView answer = Ui.primaryButton(this, "接听", Ui.ACCENT);
         answer.setTextColor(Ui.BG);
         answer.setOnClickListener(ignored -> answer());
-        incomingActions.addView(answer, new LinearLayout.LayoutParams(
-                Ui.dp(this, 150), ViewGroup.LayoutParams.WRAP_CONTENT));
+        incomingActions.addView(answer, rowWeightParams(0));
         TextView reject = Ui.primaryButton(this, "拒接", Ui.DANGER);
         reject.setOnClickListener(ignored -> reject());
-        LinearLayout.LayoutParams rejectParams = new LinearLayout.LayoutParams(
-                Ui.dp(this, 150), ViewGroup.LayoutParams.WRAP_CONTENT);
-        rejectParams.leftMargin = Ui.dp(this, 14);
-        incomingActions.addView(reject, rejectParams);
-        content.addView(incomingActions, Ui.top(this, 16));
+        incomingActions.addView(reject, rowWeightParams(10));
+        actionsArea.addView(incomingActions, Ui.top(this, 16));
 
         activeActions = new LinearLayout(this);
         activeActions.setOrientation(LinearLayout.VERTICAL);
@@ -187,38 +200,68 @@ public final class CallActivity extends Activity {
         LinearLayout controls = Ui.row(this);
         controls.setGravity(Gravity.CENTER);
         callControls = controls;
-        muteButton = Ui.secondaryButton(this, "静音");
+        muteButton = compactSecondary("静音");
         muteButton.setOnClickListener(ignored -> toggleMute());
-        controls.addView(muteButton, new LinearLayout.LayoutParams(
-                Ui.dp(this, 104), ViewGroup.LayoutParams.WRAP_CONTENT));
-        speakerButton = Ui.secondaryButton(this, "扬声器");
+        controls.addView(muteButton, rowWeightParams(0));
+        speakerButton = compactSecondary("扬声器");
         speakerButton.setOnClickListener(ignored -> toggleSpeaker());
-        LinearLayout.LayoutParams speakerParams = new LinearLayout.LayoutParams(
-                Ui.dp(this, 104), ViewGroup.LayoutParams.WRAP_CONTENT);
-        speakerParams.leftMargin = Ui.dp(this, 10);
-        controls.addView(speakerButton, speakerParams);
-        TextView keypadButton = Ui.secondaryButton(this, "键盘");
+        controls.addView(speakerButton, rowWeightParams(6));
+        TextView keypadButton = compactSecondary("键盘");
         keypadButton.setOnClickListener(ignored -> toggleKeypad());
-        LinearLayout.LayoutParams keypadParams = new LinearLayout.LayoutParams(
-                Ui.dp(this, 104), ViewGroup.LayoutParams.WRAP_CONTENT);
-        keypadParams.leftMargin = Ui.dp(this, 10);
-        controls.addView(keypadButton, keypadParams);
-        activeActions.addView(controls);
+        controls.addView(keypadButton, rowWeightParams(6));
+        activeActions.addView(controls, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         hangupButton = Ui.primaryButton(this, "挂断", Ui.DANGER);
         hangupButton.setOnClickListener(ignored -> hangup());
         LinearLayout.LayoutParams hangupParams = new LinearLayout.LayoutParams(
-                Ui.dp(this, 220), ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hangupParams.topMargin = Ui.dp(this, 18);
         activeActions.addView(hangupButton, hangupParams);
-        content.addView(activeActions, Ui.top(this, 12));
-        return root;
+        actionsArea.addView(activeActions, Ui.top(this, 12));
+
+        if (twoPane) {
+            content.addView(info, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            right.leftMargin = Ui.dp(this, AdaptiveLayout.KEYPAD_GAP_DP);
+            content.addView(actionsArea, right);
+        } else {
+            content.addView(info, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            View spacer = new View(this);
+            content.addView(spacer, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            content.addView(actionsArea, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        return scroll;
+    }
+
+    private TextView compactSecondary(String text) {
+        TextView button = Ui.secondaryButton(this, text);
+        button.setTextSize(13);
+        button.setSingleLine(true);
+        button.setPadding(Ui.dp(this, 6), Ui.dp(this, 12),
+                Ui.dp(this, 6), Ui.dp(this, 12));
+        return button;
+    }
+
+    private LinearLayout.LayoutParams rowWeightParams(int leftMarginDp) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (leftMarginDp > 0) params.leftMargin = Ui.dp(this, leftMarginDp);
+        return params;
     }
 
     private LinearLayout buildKeypad() {
         LinearLayout grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
         grid.setGravity(Gravity.CENTER);
+        int widthDp = Ui.windowWidthDp(this);
+        int keyWidth = AdaptiveLayout.keypadKeyWidthDp(widthDp,
+                AdaptiveLayout.twoPaneCall(widthDp));
         String[][] keys = {{"1", "2", "3"}, {"4", "5", "6"}, {"7", "8", "9"}, {"*", "0", "#"}};
         for (String[] row : keys) {
             LinearLayout line = Ui.row(this);
@@ -228,7 +271,7 @@ public final class CallActivity extends Activity {
                 button.setTextSize(20);
                 button.setOnClickListener(ignored -> sendDtmf(key));
                 LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                        Ui.dp(this, 78), Ui.dp(this, 54));
+                        Ui.dp(this, keyWidth), Ui.dp(this, 52));
                 params.leftMargin = Ui.dp(this, 3);
                 params.rightMargin = Ui.dp(this, 3);
                 params.topMargin = Ui.dp(this, 3);
@@ -237,6 +280,25 @@ public final class CallActivity extends Activity {
             grid.addView(line);
         }
         return grid;
+    }
+
+    private void resizeKeypad(int widthDp, boolean twoPane) {
+        if (keypad == null) return;
+        int keyWidth = Ui.dp(this, AdaptiveLayout.keypadKeyWidthDp(widthDp, twoPane));
+        for (int rowIndex = 0; rowIndex < keypad.getChildCount(); rowIndex++) {
+            View row = keypad.getChildAt(rowIndex);
+            if (!(row instanceof LinearLayout)) continue;
+            LinearLayout line = (LinearLayout) row;
+            for (int keyIndex = 0; keyIndex < line.getChildCount(); keyIndex++) {
+                View key = line.getChildAt(keyIndex);
+                ViewGroup.LayoutParams raw = key.getLayoutParams();
+                if (!(raw instanceof LinearLayout.LayoutParams)) continue;
+                LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) raw;
+                if (params.width == keyWidth) continue;
+                params.width = keyWidth;
+                key.setLayoutParams(params);
+            }
+        }
     }
 
     private void startPolling() {
@@ -539,7 +601,8 @@ public final class CallActivity extends Activity {
     }
 
     private void toggleKeypad() {
-        keypad.setVisibility(keypad.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+        keypadVisible = !keypadVisible;
+        keypad.setVisibility(keypadVisible ? View.VISIBLE : View.GONE);
     }
 
     private void sendDtmf(String digit) {
@@ -609,6 +672,23 @@ public final class CallActivity extends Activity {
         } else if (requestCode == REQUEST_AUDIO) {
             phaseDetail.setText("未授权麦克风，仍可控制通话但无法双向语音");
         }
+    }
+
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (host == null || isFinishing()) return;
+        // Rebuild only the view hierarchy; call id, audio session, timer and
+        // polling thread survive folding/unfolding without re-dialing.
+        setContentView(buildPage());
+        keypad.setVisibility(keypadVisible ? View.VISIBLE : View.GONE);
+        boolean muted = CallAudioService.isMuted();
+        muteButton.setText(muted ? "取消静音" : "静音");
+        muteButton.setTextColor(muted ? Ui.WARNING : Ui.TEXT);
+        boolean speaker = CallAudioService.isSpeaker();
+        speakerButton.setText(speaker ? "听筒" : "扬声器");
+        speakerButton.setTextColor(speaker ? Ui.ACCENT : Ui.TEXT);
+        update(new JSONObject());
+        updateTimer();
     }
 
     @Override protected void onDestroy() {

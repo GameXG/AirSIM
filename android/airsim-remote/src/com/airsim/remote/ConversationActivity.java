@@ -1,6 +1,7 @@
 package com.airsim.remote;
 
 import android.app.Activity;
+import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -39,6 +40,9 @@ public final class ConversationActivity extends Activity {
     private EditText input;
     private TextView send;
     private String lastSignature = "";
+    private String draft = "";
+    private int draftSelection = 0;
+    private boolean draftFocused;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -59,10 +63,13 @@ public final class ConversationActivity extends Activity {
         root.setBackgroundColor(Ui.BG);
         Ui.applySystemBars(this, root);
 
+        int side = Math.max(16, AdaptiveLayout.sidePaddingDp(
+                Ui.windowWidthDp(this), AdaptiveLayout.CONVERSATION_MAX_DP));
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 18), Ui.dp(this, 8));
+        header.setPadding(Ui.dp(this, side), Ui.dp(this, 10),
+                Ui.dp(this, side), Ui.dp(this, 8));
         TextView back = Ui.secondaryButton(this, "‹ 短信");
         back.setOnClickListener(ignored -> finish());
         header.addView(back);
@@ -79,7 +86,8 @@ public final class ConversationActivity extends Activity {
         scroll.setClipToPadding(false);
         messageList = new LinearLayout(this);
         messageList.setOrientation(LinearLayout.VERTICAL);
-        messageList.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 18));
+        messageList.setPadding(Ui.dp(this, side), Ui.dp(this, 10),
+                Ui.dp(this, side), Ui.dp(this, 18));
         scroll.addView(messageList, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(scroll, new LinearLayout.LayoutParams(
@@ -88,12 +96,14 @@ public final class ConversationActivity extends Activity {
         LinearLayout composer = new LinearLayout(this);
         composer.setOrientation(LinearLayout.HORIZONTAL);
         composer.setGravity(Gravity.CENTER_VERTICAL);
-        composer.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 12));
+        composer.setPadding(Ui.dp(this, side), Ui.dp(this, 8),
+                Ui.dp(this, side), Ui.dp(this, 12));
         composer.setBackgroundColor(Ui.BG);
         input = Ui.input(this, "短信内容", InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         input.setSingleLine(false);
         input.setMaxLines(5);
+        input.setText(draft);
         composer.addView(input, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         send = Ui.primaryButton(this, "发送", Ui.ACCENT);
@@ -146,7 +156,8 @@ public final class ConversationActivity extends Activity {
         TextView body = Ui.label(this, value.optString("body", ""), 15,
                 outgoing ? Ui.BG : Ui.TEXT, Gravity.START);
         body.setTextIsSelectable(true);
-        body.setMaxWidth(Ui.dp(this, 280));
+        body.setMaxWidth(Ui.dp(this, AdaptiveLayout.bubbleMaxWidthDp(
+                Ui.windowWidthDp(this))));
         bubble.addView(body);
         String timestamp = formatTime(value.optString("timestamp", ""));
         String simSlot = value.optString("sim_slot", "");
@@ -209,6 +220,33 @@ public final class ConversationActivity extends Activity {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        int scrollY = scroll == null ? 0 : scroll.getScrollY();
+        boolean atBottom = scroll != null && messageList != null
+                && scrollY + scroll.getHeight() >= messageList.getHeight()
+                - Ui.dp(this, 8);
+        if (input != null) {
+            draft = input.getText().toString();
+            draftSelection = Math.max(0, input.getSelectionStart());
+            draftFocused = input.hasFocus();
+        }
+        setContentView(buildPage());
+        if (input != null) {
+            input.setText(draft);
+            input.setSelection(Math.max(0, Math.min(draftSelection, draft.length())));
+            if (draftFocused) input.requestFocus();
+        }
+        lastSignature = "";
+        render(true);
+        if (scroll != null) {
+            scroll.post(() -> {
+                if (atBottom) scroll.fullScroll(View.FOCUS_DOWN);
+                else scroll.scrollTo(0, Math.max(0, scrollY));
+            });
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
         messages.markRead(peer);
@@ -217,6 +255,10 @@ public final class ConversationActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        if (input != null) {
+            draft = input.getText().toString();
+            draftSelection = Math.max(0, input.getSelectionStart());
+        }
         handler.removeCallbacks(refreshTask);
         super.onPause();
     }

@@ -13,13 +13,18 @@ Android 主机的通话、短信和 PCM 音频；支持自动／仅局域网／�
 `client_platform=android` 校验，Android 不使用 APNs。0.2.1 增加 GitHub Releases 检查、
 `dataSync` 后台下载和系统 `PackageInstaller` 覆盖安装；0.2.2 增加默认关闭的分轨通话
 录音（仅 AirSIM 远程 PCM、本机私有 WAV、不上传）。1.0.1 改为 `/v2/commands/*` 并显式
-携带 `target_agent_id`，短信等待主机回执，修复 Relay 模式无法发短信；设置页仅在作者
-Relay 声明 `android_client_events=1` 时默认填入作者 Relay，否则保持空白并展示原因；
-同步上游 `pairing_client_id`、`device_name`、409 `call_in_progress` 与短信尾部 NUL 清理。
+携带 `target_agent_id`，短信等待主机回执，修复 Relay 模式无法发短信；同步上游
+`pairing_client_id`、`device_name`、409 `call_in_progress` 与短信尾部 NUL 清理。
 1.0.0 已发布 GitHub 正式版（GitHub 直装渠道，release 变体、`debuggable=false`，沿用
 `CN=AirSIM Remote Debug` 签名以保留 0.2.0 覆盖升级）；1.0.1 已发布 GitHub 正式版并推送
-main，未部署 Relay、未发布主机 APK 或新 Agent。真机运营商通话、Relay 短信、E2E 解密、
-录音播放、锁屏全屏、双卡短信和 OEM 双向音频仍待验收。
+main，未部署 Relay、未发布主机 APK 或新 Agent。`1.0.2 (10)` 已发布 GitHub Release
+`airsim-remote-v1.0.2`（`AirSIM.apk` 1,819,219 bytes，SHA-256
+`c2b79f9459be7026f11316173139ed1860d0d39b52d95265c00140d4802b3809`），未安装、未部署
+Worker：适配折叠屏／可变窗口（底部／侧边导航、内容限宽居中、通话宽屏双栏与可滚动键盘、
+短信气泡自适应，Activity 配置变化保留页面／草稿／配对表单／通话状态与滚动位置，裁切
+insets），未保存 Relay 时始终预填官方 `https://airsim-push.remotepilot.site`（`/healthz`
+仅作能力提示，配对未保存时默认云端并自动保存注册，可被自建 Relay 覆盖）。真机运营商通话、
+Relay 短信、E2E 解密、录音播放、锁屏全屏、双卡短信、折叠屏真机和 OEM 双向音频仍待验收。
 
 2026-10-31 发布准备：Apps `v0.9.8.20`，Android `0.9.8.20 (125)`、iOS／Watch／Live Activity `0.9.8 (152)`，见 `docs/releases/0.9.8.20.md`。用户授权本轮提交推送 VoBLE、GitHub Release 与 TestFlight 上传；不部署 Worker、不发布 Linux Agent、不改变现有 Latest 标记。TestFlight 必须使用 production APNs，上传／处理／外测状态分开记录。以下版本和授权仅为历史记录，不能扩展未来任务权限。
 

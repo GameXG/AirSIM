@@ -19,6 +19,7 @@ mkdir -p "$OUT"
   "$ROOT/src/com/airsim/remote/AirSIMApi.java" \
   "$ROOT/src/com/airsim/remote/RelayApi.java" \
   "$ROOT/src/com/airsim/remote/CloudIdentity.java" \
+  "$ROOT/src/com/airsim/remote/AdaptiveLayout.java" \
   "$ROOT/src/com/airsim/remote/E2ESMS.java" \
   "$ROOT/src/com/airsim/remote/UpdateChecker.java" \
   "$ROOT/src/com/airsim/remote/WavWriter.java" \
@@ -26,6 +27,7 @@ mkdir -p "$OUT"
   "$ROOT/test/com/airsim/remote/RemoteProtocolTests.java" \
   "$ROOT/test/com/airsim/remote/RemoteIntegrationTests.java" \
   "$ROOT/test/com/airsim/remote/CloudIdentityTests.java" \
+  "$ROOT/test/com/airsim/remote/AdaptiveLayoutTests.java" \
   "$ROOT/test/com/airsim/remote/E2ESMSTests.java" \
   "$ROOT/test/com/airsim/remote/UpdateCheckerTests.java" \
   "$ROOT/test/com/airsim/remote/WavWriterTests.java" \
@@ -35,6 +37,8 @@ mkdir -p "$OUT"
   com.airsim.remote.RemoteProtocolTests
 "$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
   com.airsim.remote.CloudIdentityTests
+"$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
+  com.airsim.remote.AdaptiveLayoutTests
 "$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
   com.airsim.remote.E2ESMSTests
 "$JAVA_HOME/bin/java" -cp "$OUT:$CRYPTO_JAR:$JSON_JAR" \
@@ -108,4 +112,15 @@ case "$MANIFEST" in
   *'".RecordingsActivity"'*) ;;
   *) echo "FAIL: recordings activity missing" >&2; exit 1 ;;
 esac
+for foldable_attr in \
+  "resizeableActivity" \
+  "configChanges" \
+  "screenSize" \
+  "smallestScreenSize" \
+  "screenLayout"; do
+  if ! grep -q "$foldable_attr" "$ROOT/AndroidManifest.xml"; then
+    echo "FAIL: foldable manifest attribute missing: $foldable_attr" >&2
+    exit 1
+  fi
+done
 echo "AirSIM remote tests passed: $APK"

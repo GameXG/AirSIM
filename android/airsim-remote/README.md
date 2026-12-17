@@ -8,16 +8,28 @@
 android/airsim-remote/build/android/AirSIM.apk
 ```
 
-当前 `1.0.1 (9)` 为 GitHub 直装正式版：release 变体、`debuggable=false`，但沿用现有
-`CN=AirSIM Remote Debug` 签名，让已安装的 1.0.0／0.2.0 能保留数据覆盖升级；它不是
-Google Play／应用商店发布包。1.0.1 同步上游 0.9.11（配对记录、加密短信与多地址监听），
-并把 Relay 模式的拨号、短信、DTMF 和结果查询切到 `/v2/commands/*`：显式携带
-`target_agent_id`，短信等待主机完成回执后才显示已发送；主机失败时展示实际原因。
-设置页未保存 Relay 时会探测作者 Relay 的 `/healthz`：仅当它声明
-`capabilities.android_client_events=1` 时才默认填入
-`https://airsim-push.remotepilot.site`，否则保持空白并展示实际不可用原因；用户随时可
-手动填写其他 Relay 覆盖。作者当前线上 Relay 尚未声明该能力，因此不会默认填入。
-1.0.1 已发布 GitHub Release `airsim-remote-v1.0.1`。
+当前 `1.0.2 (10)` 为 GitHub 直装正式版：release 变体、`debuggable=false`，沿用现有
+`CN=AirSIM Remote Debug` 签名，让已安装的 1.0.1／1.0.0／0.2.0 能保留数据覆盖升级；它
+不是 Google Play／应用商店发布包。1.0.2 已发布 GitHub Release
+`airsim-remote-v1.0.2`（`AirSIM.apk` 1,819,219 bytes，SHA-256
+`c2b79f9459be7026f11316173139ed1860d0d39b52d95265c00140d4802b3809`）；详见
+[发布说明](../../docs/releases/airsim-remote-1.0.2.md)。
+1.0.1 同步上游 0.9.11（配对记录、加密短信与多地址监听），并把 Relay 模式的拨号、短信、
+DTMF 和结果查询切到 `/v2/commands/*`：显式携带 `target_agent_id`，短信等待主机完成回执
+后才显示已发送；主机失败时展示实际原因。
+
+1.0.2 修复：
+
+- **折叠屏／可变窗口适配**：按当前窗口宽度切换底部导航与左侧导航栏，页面内容限制最大
+  宽度并居中；通话页在宽屏显示联系人／操作双栏和自适应拨号键盘、短窗口可滚动；短信气泡
+  随窗口变宽。所有 Activity 声明 `configChanges` 并在 `onConfigurationChanged` 重建视图，
+  折叠／展开／旋转时保留当前页面、拨号号码、短信草稿与焦点、配对表单、通话计时与音频
+  状态、录音列表位置；`resizeableActivity` 与显示裁切 insets 兼容铰链屏／横屏。
+- **官方 Relay 默认填充**：未保存 Relay 时设置页始终预填官方（作者）Relay
+  `https://airsim-push.remotepilot.site`；`/healthz` 探测只用于提示线上 Worker 是否已
+  声明 `capabilities.android_client_events=1`，不再因缺少该声明清空输入框。配对页默认
+  云端配对，未保存 Relay 时自动保存并注册官方地址；用户随时可手动填写其他 Relay 覆盖。
+  当前线上 Relay 仍未声明该能力，需要部署新版 Worker 后才能稳定使用官方通道。
 
 ## 与主机端的关系
 
@@ -68,6 +80,10 @@ Relay 端需要新版 Worker：`POST /v1/client/events` 为 Android 客户端提
   `dataSync` 前台服务后台下载，校验包名、versionCode 和签名后启动系统覆盖安装；
 - **通话录音（默认关闭）**：在远程通话 PCM 链路上分轨录制上行／下行 WAV，保存在
   App 私有目录；通话页显示录音状态并可停止，设置页可查看、播放和删除；
+- **折叠屏／可变窗口**：底部导航／左侧导航栏自适应，内容限宽居中，通话宽屏双栏与可滚动
+  键盘，短信气泡自适应，配置变化保留页面、草稿、配对表单和通话状态；
+- **官方 Relay 默认值**：未保存 Relay 时始终预填官方地址，配对时自动保存注册，探测结果
+  只作能力提示，可被自建 Relay 覆盖；
 - Android 14 前台服务类型、通知权限、全屏来电特殊访问检查和 `Notification.CallStyle`。
 
 ## 构建
@@ -103,13 +119,13 @@ AIRSIM_ANDROID_KEY_PASSWORD='从 Secret Store 注入' \
 
 ## 首次使用
 
-1. 在远程客户端「设置 → 云端 Relay」保存自己的 Relay 地址；保存时会校验服务身份并注册本机身份。未保存时，若作者 Relay 声明支持 `android_client_events` 会自动填入作者地址，否则显示不可用原因并要求手动填写；也可使用自建／Cloudflare Relay。没有 Relay 时只能在配对页勾选「仅本地配对」。
+1. 在远程客户端「设置 → 云端 Relay」保存自己的 Relay 地址；保存时会校验服务身份并注册本机身份。未保存时输入框始终预填官方（作者）Relay `https://airsim-push.remotepilot.site`，探测结果仅提示线上 Worker 是否已声明 `android_client_events`，不会清空地址；也可手动改成自建／Cloudflare Relay。没有可用 Relay 时可在配对页勾选「仅本地配对」。
 2. 在主机 Android 上打开 AirSIM（Standalone 或 AVF），确认默认电话角色、短信权限和 Shizuku PCM 桥就绪。
 3. 在主机首页打开「配对 iPhone」，记下六位码、局域网地址和配对端口（默认端口可能由系统随机分配）。
 4. 在远程客户端打开「设备 → 配对新安卓主机」：
    - 同一 Wi‑Fi：等待自动发现并选择设备；
    - 其他网络：填写地址、配对端口和六位码；
-   - 默认云端配对会把本机 Relay 身份交给主机并替换主机原有 iPhone 注册。
+   - 默认云端配对会把本机 Relay 身份交给主机并替换主机原有 iPhone 注册；尚未保存 Relay 时会自动保存并注册官方 Relay。
 5. 授予远程客户端麦克风、通知权限；Android 14 建议再打开「设置 → 全屏来电」特殊访问。
 6. 配对成功后，在「通话」页输入号码拨号，或在主机收到来电时从通知／来电页处理。
 
@@ -170,9 +186,10 @@ AirSIM 远程客户端承载的通话，不能录制任意蜂窝通话的双向�
 - **非默认电话角色**：客户端不是系统拨号器；Android 14 的全屏来电权限需要用户手动授予，未授予时只显示可操作横幅。
 - **主机需要较新的配对分支**：Standalone 主机必须识别 `client_platform=android` 并返回 `cloud_takeover`，AVF 主机必须运行支持无 APNs token Android 注册的 Linux Agent；旧主机不会接管注册，客户端会明确提示更新主机或改用「仅本地配对」。
 - **短信队列是单读者语义**：客户端同步后会向主机确认短信；不支持同一主机同时被 iPhone 与本客户端消费。
-- **更新需要同签名**：1.0.0／1.0.1 沿用 `CN=AirSIM Remote Debug` 签名以兼容 0.2.0／1.0.0 覆盖升级；不同 keystore 或新正式签名构建不能覆盖安装。已发布的 `0.2.0` 需手动安装一次 1.0.0 才有更新器。1.0.1 要求 Relay 支持 `/v2/commands/*` 且主机能返回短信执行回执。
+- **更新需要同签名**：1.0.0／1.0.1／1.0.2 沿用 `CN=AirSIM Remote Debug` 签名以兼容 0.2.0／1.0.0／1.0.1 覆盖升级；不同 keystore 或新正式签名构建不能覆盖安装。已发布的 `0.2.0` 需手动安装一次 1.0.0 才有更新器。1.0.1 起要求 Relay 支持 `/v2/commands/*` 且主机能返回短信执行回执。
 - **未实现云端早期媒体、完整的多主机 SMS 时间线**；当前已支持 SIM 选择和来电／短信 SIM 标签。
 - **录音只覆盖 AirSIM 远程通话**：8 kHz 窄带、分轨 WAV，不能录任意蜂窝通话；未完成真机录音、MediaPlayer 播放和 OEM 音频路径验收，且必须取得通话双方同意。
+- **折叠屏尚未真机验收**：1.0.2 的窗口断点、草稿／通话状态保留和布局切换已通过 JVM 与 APK 构建测试，但未在真实折叠屏、外屏／内屏切换、铰链姿态或 OEM 多窗口上验收；模拟器或静态检查不代表真机视觉与交互体验。
 - 未在真实双机、运营商通话、锁屏、OEM 音频路径、Tailscale 或长期后台运行上验收。自动化测试通过不等于真机通话可用。
 
 ## 测试
@@ -191,7 +208,8 @@ Android 14 运行时路径，不证明真实运营商通话、锁屏全屏、真
 JVM 集成测试会在本机启动一个最小 AirSIM 主机，覆盖：
 
 - X25519／HKDF／AES-GCM 配对向量；
-- 云端身份派生（与 iOS 相同的 UUID 算法）、Relay URL 校验和 tokenless 注册载荷；
+- 云端身份派生（与 iOS 相同的 UUID 算法）、Relay URL 校验、官方 Relay 无条件默认值与 tokenless 注册载荷；
+- 折叠屏／大屏／分屏的窗口断点、内容限宽、气泡宽度与拨号键盘列宽；
 - E2E SMS 跨端向量、`registration_proof` 回执和密钥只在校验后保存；
 - 更新选择：语义版本、同版本测试序号、draft／恶意资产拒绝；
 - WAV 头、数据长度和 PCM 头字段；

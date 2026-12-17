@@ -28,11 +28,17 @@ public final class CloudIdentity {
     private CloudIdentity() {}
 
     /**
-     * Only offer the upstream author's Relay as an unconfigured default when
-     * that Relay explicitly tells us it accepts Android remote clients.
+     * The upstream author's Relay is always the pre-filled default when the
+     * user has not saved another Relay. Capability probes may still warn that
+     * the deployed Worker needs an upgrade, but they must not leave the field
+     * blank or hide the official channel from first-time users.
      */
-    public static String defaultRelayUrl(RelayApi.Health health) {
-        return health != null && health.androidClientEvents ? AUTHOR_RELAY_URL : "";
+    public static String defaultRelayUrl(RelayApi.Health ignoredHealth) {
+        return AUTHOR_RELAY_URL;
+    }
+
+    public static String defaultRelayUrl() {
+        return AUTHOR_RELAY_URL;
     }
 
     /** Same 32-byte secret shape as the iPhone (standard Base64). */

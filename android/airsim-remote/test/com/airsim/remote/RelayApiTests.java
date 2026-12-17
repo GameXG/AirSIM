@@ -128,8 +128,9 @@ public final class RelayApiTests {
 
             RelayApi.Health upstream = RelayApi.health(base);
             if (upstream.androidClientEvents || !upstream.e2eSms
-                    || !"".equals(CloudIdentity.defaultRelayUrl(upstream))) {
-                throw new AssertionError("author Relay default offered without capability");
+                    || !CloudIdentity.AUTHOR_RELAY_URL.equals(
+                    CloudIdentity.defaultRelayUrl(upstream))) {
+                throw new AssertionError("author Relay default must stay filled without capability");
             }
             healthCapabilities[0] =
                     "{\"agent_command_routing\":1,\"e2e_sms\":1,\"android_client_events\":1}";

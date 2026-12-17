@@ -1,6 +1,7 @@
 package com.airsim.remote;
 
 import android.app.Activity;
+import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -11,6 +12,7 @@ import android.view.ViewGroup;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -31,8 +33,15 @@ public final class PairingActivity extends Activity {
     private TextView status;
     private TextView pairButton;
     private LinearLayout discoveredContainer;
+    private ScrollView scroll;
     private PairingClient.Discovery selected;
     private volatile boolean pairing;
+    private String hostValue = "";
+    private String portValue = "";
+    private String codeValue = "";
+    private boolean localOnlyValue;
+    private String statusValue = "正在扫描同一 Wi-Fi 下的配对窗口…";
+    private int statusColor = Ui.MUTED;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -45,10 +54,13 @@ public final class PairingActivity extends Activity {
         root.setBackgroundColor(Ui.BG);
         Ui.applySystemBars(this, root);
 
+        int side = Math.max(16, AdaptiveLayout.sidePaddingDp(
+                Ui.windowWidthDp(this), AdaptiveLayout.FORM_CONTENT_MAX_DP));
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 18), Ui.dp(this, 10));
+        header.setPadding(Ui.dp(this, side), Ui.dp(this, 12),
+                Ui.dp(this, side), Ui.dp(this, 10));
         TextView back = Ui.secondaryButton(this, "‹ 返回");
         back.setOnClickListener(ignored -> finish());
         header.addView(back);
@@ -60,6 +72,8 @@ public final class PairingActivity extends Activity {
         root.addView(header);
 
         LinearLayout content = Ui.pageRoot(this);
+        content.setPadding(content.getPaddingLeft(), Ui.dp(this, 6),
+                content.getPaddingRight(), content.getPaddingBottom());
         LinearLayout intro = Ui.card(this);
         intro.addView(Ui.overline(this, "一次性加密配对"));
         intro.addView(Ui.label(this, "在安卓手机打开配对窗口", 18, Ui.TEXT, Gravity.START),
@@ -69,35 +83,46 @@ public final class PairingActivity extends Activity {
         content.addView(intro);
 
         content.addView(Ui.sectionTitle(this, "自动发现"), Ui.top(this, 20));
-        status = Ui.description(this, "正在扫描同一 Wi-Fi 下的配对窗口…");
+        status = Ui.description(this, statusValue);
+        status.setTextColor(statusColor);
         content.addView(status, Ui.top(this, 6));
         discoveredContainer = new LinearLayout(this);
         discoveredContainer.setOrientation(LinearLayout.VERTICAL);
         content.addView(discoveredContainer, Ui.top(this, 6));
+        for (PairingClient.Discovery discovery : discovered.values()) {
+            addDiscoveredCard(discovery);
+        }
 
         content.addView(Ui.sectionTitle(this, "手动地址"), Ui.top(this, 20));
         LinearLayout manual = Ui.card(this);
         hostInput = Ui.input(this, "安卓局域网 IPv4 / Tailscale 地址",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        hostInput.setText(hostValue);
         manual.addView(hostInput);
         portInput = Ui.input(this, "配对端口（安卓配对页显示）", InputType.TYPE_CLASS_NUMBER);
+        portInput.setText(portValue);
         manual.addView(portInput, Ui.top(this, 8));
         codeInput = Ui.input(this, "六位配对码", InputType.TYPE_CLASS_NUMBER);
         codeInput.setSingleLine(true);
+        codeInput.setText(codeValue);
         manual.addView(codeInput, Ui.top(this, 8));
         localOnly = new CheckBox(this);
         localOnly.setText("仅本地配对（不写入云端 Relay）");
         localOnly.setTextColor(Ui.TEXT);
         localOnly.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT));
-        // Cloud pairing is the default when a Relay is configured, matching the
-        // iPhone; without a Relay the only usable path is local.
-        localOnly.setChecked(!new CloudRelayStore(this).configured());
+        // Cloud pairing is the default; the official Relay is pre-filled as a
+        // fallback when the user has not saved a Relay address yet.
+        localOnly.setChecked(localOnlyValue);
+        localOnly.setOnCheckedChangeListener((ignored, checked) ->
+                localOnlyValue = checked);
         manual.addView(localOnly, Ui.top(this, 8));
         manual.addView(Ui.description(this, "云端配对会把本机的 Relay 身份交给主机，"
-                + "替换主机原有的 iPhone 云端注册；之后 iPhone 需重新配对才能恢复。"),
+                + "替换主机原有的 iPhone 云端注册；之后 iPhone 需重新配对才能恢复。"
+                + "未保存 Relay 时会使用官方 Relay 并自动注册。"),
                 Ui.top(this, 4));
-        pairButton = Ui.primaryButton(this, "加密配对", Ui.ACCENT);
+        pairButton = Ui.primaryButton(this, pairing ? "正在配对…" : "加密配对", Ui.ACCENT);
         pairButton.setTextColor(Ui.BG);
+        pairButton.setEnabled(!pairing);
         pairButton.setOnClickListener(ignored -> pair());
         manual.addView(pairButton, Ui.top(this, 12));
         content.addView(manual, Ui.top(this, 8));
@@ -105,7 +130,8 @@ public final class PairingActivity extends Activity {
         content.addView(Ui.description(this, "配对窗口仅两分钟有效。首次使用请让两台设备在同一 Wi-Fi；"
                 + "Tailscale 地址可直接填写 100.x.y.z，但安卓端必须已允许自定义私网。"),
                 Ui.top(this, 12));
-        root.addView(Ui.scroll(this, content), new LinearLayout.LayoutParams(
+        scroll = Ui.scroll(this, content);
+        root.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         return root;
     }
@@ -129,10 +155,14 @@ public final class PairingActivity extends Activity {
             toast("请输入有效的安卓地址和端口");
             return;
         }
+        CloudRelayStore cloudStore = new CloudRelayStore(this);
         JSONObject cloudRegistration;
         try {
+            if (!localOnly.isChecked() && !cloudStore.configured()) {
+                cloudStore.saveUrl(CloudIdentity.AUTHOR_RELAY_URL);
+            }
             cloudRegistration = localOnly.isChecked()
-                    ? null : new CloudRelayStore(this).registration();
+                    ? null : cloudStore.registration();
         } catch (Exception invalid) {
             toast(invalid.getMessage() == null ? "云端 Relay 未配置" : invalid.getMessage());
             return;
@@ -202,16 +232,31 @@ public final class PairingActivity extends Activity {
     }
 
     private void setBusy(boolean busy, String text) {
-        pairButton.setEnabled(!busy);
-        pairButton.setText(busy ? "正在配对…" : "加密配对");
-        status.setText(text);
-        status.setTextColor(busy ? Ui.WARNING : Ui.MUTED);
+        if (pairButton != null) {
+            pairButton.setEnabled(!busy);
+            pairButton.setText(busy ? "正在配对…" : "加密配对");
+        }
+        setStatus(text, busy ? Ui.WARNING : Ui.MUTED);
+    }
+
+    private void setStatus(String text, int color) {
+        statusValue = text == null ? "" : text;
+        statusColor = color;
+        if (status != null) {
+            status.setText(statusValue);
+            status.setTextColor(statusColor);
+        }
     }
 
     private void showDiscovered(PairingClient.Discovery discovery) {
         String key = discovery.host + ":" + discovery.port;
         if (discovered.containsKey(key)) return;
         discovered.put(key, discovery);
+        addDiscoveredCard(discovery);
+    }
+
+    private void addDiscoveredCard(PairingClient.Discovery discovery) {
+        if (discoveredContainer == null) return;
         LinearLayout card = Ui.card(this);
         card.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
         card.addView(Ui.label(this, discovery.host, 15, Ui.TEXT, Gravity.START));
@@ -226,11 +271,31 @@ public final class PairingActivity extends Activity {
             hostInput.setText(discovery.host);
             portInput.setText(String.valueOf(discovery.port));
             codeInput.requestFocus();
-            status.setText("已选择 " + discovery.host + "，请输入安卓端显示的六位码");
-            status.setTextColor(Ui.ACCENT);
+            setStatus("已选择 " + discovery.host + "，请输入安卓端显示的六位码", Ui.ACCENT);
         });
         card.addView(choose, Ui.top(this, 9));
         discoveredContainer.addView(card, Ui.top(this, 8));
+    }
+
+    private void captureForm() {
+        if (hostInput != null) hostValue = hostInput.getText().toString();
+        if (portInput != null) portValue = portInput.getText().toString();
+        if (codeInput != null) codeValue = codeInput.getText().toString();
+        if (localOnly != null) localOnlyValue = localOnly.isChecked();
+        if (status != null) {
+            statusValue = status.getText().toString();
+            statusColor = status.getCurrentTextColor();
+        }
+    }
+
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        int scrollY = scroll == null ? 0 : scroll.getScrollY();
+        captureForm();
+        setContentView(buildPage());
+        if (scroll != null && scrollY > 0) {
+            scroll.post(() -> scroll.scrollTo(0, scrollY));
+        }
     }
 
     private void toast(String message) {
@@ -246,17 +311,11 @@ public final class PairingActivity extends Activity {
                 }
 
                 @Override public void onState(String state) {
-                    if (!pairing) {
-                        status.setText(state);
-                        status.setTextColor(Ui.MUTED);
-                    }
+                    if (!pairing) setStatus(state, Ui.MUTED);
                 }
 
                 @Override public void onError(String message) {
-                    if (!pairing) {
-                        status.setText(message);
-                        status.setTextColor(Ui.WARNING);
-                    }
+                    if (!pairing) setStatus(message, Ui.WARNING);
                 }
             });
         }

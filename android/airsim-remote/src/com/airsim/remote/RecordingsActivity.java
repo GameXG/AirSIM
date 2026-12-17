@@ -2,12 +2,14 @@ package com.airsim.remote;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.res.Configuration;
 import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -17,6 +19,7 @@ import java.util.List;
 /** Local playback/delete of call recordings; no upload or hidden export. */
 public final class RecordingsActivity extends Activity {
     private LinearLayout content;
+    private ScrollView scroll;
     private MediaPlayer player;
 
     @Override protected void onCreate(Bundle state) {
@@ -30,10 +33,13 @@ public final class RecordingsActivity extends Activity {
         root.setBackgroundColor(Ui.BG);
         Ui.applySystemBars(this, root);
 
+        int side = Math.max(16, AdaptiveLayout.sidePaddingDp(
+                Ui.windowWidthDp(this), AdaptiveLayout.FORM_CONTENT_MAX_DP));
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 18), Ui.dp(this, 10));
+        header.setPadding(Ui.dp(this, side), Ui.dp(this, 12),
+                Ui.dp(this, side), Ui.dp(this, 10));
         TextView back = Ui.secondaryButton(this, "‹ 返回");
         back.setOnClickListener(ignored -> finish());
         header.addView(back);
@@ -50,7 +56,8 @@ public final class RecordingsActivity extends Activity {
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         page.addView(content, Ui.top(this, 12));
-        root.addView(Ui.scroll(this, page), new LinearLayout.LayoutParams(
+        scroll = Ui.scroll(this, page);
+        root.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         render();
         return root;
@@ -132,6 +139,15 @@ public final class RecordingsActivity extends Activity {
         try { player.stop(); } catch (Exception ignored) {}
         try { player.release(); } catch (Exception ignored) {}
         player = null;
+    }
+
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        int scrollY = scroll == null ? 0 : scroll.getScrollY();
+        setContentView(buildPage());
+        if (scroll != null && scrollY > 0) {
+            scroll.post(() -> scroll.scrollTo(0, scrollY));
+        }
     }
 
     @Override protected void onPause() {

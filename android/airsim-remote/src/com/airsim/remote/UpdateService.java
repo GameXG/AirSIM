@@ -144,7 +144,13 @@ public final class UpdateService extends Service {
                 fail(invalid);
                 return;
             }
-            UpdateInstaller.install(this, target, tag);
+            try {
+                UpdateInstaller.install(this, target, tag);
+            } catch (Exception installError) {
+                String detail = installError.getMessage();
+                fail(detail == null || detail.isBlank() ? "无法启动系统安装器" : detail);
+                return;
+            }
             stopForeground(true);
             stopSelf();
         } catch (Exception error) {

@@ -73,6 +73,19 @@ public final class MainActivity extends Activity {
     private LinearLayout devicesContainer;
     private LinearLayout settingsPermissions;
     private LinearLayout simSelector;
+    private LinearLayout deviceDetailPane;
+    private String selectedDeviceId = "";
+    private LinearLayout messagesDetailPane;
+    private TextView messagesDetailTitle;
+    private TextView messagesDetailNewButton;
+    private SmsConversationPanel messagesPanel;
+    private String messagesSelectedPeer = "";
+    private String messagesRecipientDraft = "";
+    private String messagesBodyDraft = "";
+    private int messagesRecipientSelection;
+    private int messagesBodySelection;
+    private boolean messagesRecipientFocused;
+    private boolean messagesBodyFocused;
     private String lastSimSignature = "";
     private EditText relayUrlInput;
     private TextView relayStatus;
@@ -109,17 +122,17 @@ public final class MainActivity extends Activity {
     }
 
     private View buildShell() {
-        boolean expanded = Ui.isExpanded(this);
+        boolean rail = Ui.useSideRail(this);
         navItems.clear();
         LinearLayout root = new LinearLayout(this);
-        root.setOrientation(expanded ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        root.setOrientation(rail ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         root.setBackgroundColor(Ui.BG);
         Ui.applySystemBars(this, root);
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
-        header.setPadding(Ui.dp(this, expanded ? 28 : 20), Ui.dp(this, 16),
-                Ui.dp(this, expanded ? 28 : 20), Ui.dp(this, 10));
+        header.setPadding(Ui.dp(this, rail ? 28 : 20), Ui.dp(this, 16),
+                Ui.dp(this, rail ? 28 : 20), Ui.dp(this, 10));
         header.addView(Ui.overline(this, "AIRSIM REMOTE"));
         TextView title = Ui.label(this, "AirSIM", 30, Ui.TEXT, Gravity.START);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -134,7 +147,7 @@ public final class MainActivity extends Activity {
         content = new FrameLayout(this);
         bottomBar = new LinearLayout(this);
         bottomBar.setBackgroundColor(Color.rgb(10, 19, 31));
-        if (expanded) {
+        if (rail) {
             bottomBar.setOrientation(LinearLayout.VERTICAL);
             bottomBar.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
             bottomBar.setPadding(Ui.dp(this, 6), Ui.dp(this, 16),
@@ -150,7 +163,7 @@ public final class MainActivity extends Activity {
         addNav(Page.DEVICES, "设备", android.R.drawable.stat_sys_data_bluetooth);
         addNav(Page.SETTINGS, "设置", android.R.drawable.ic_menu_preferences);
 
-        if (expanded) {
+        if (rail) {
             root.addView(bottomBar, new LinearLayout.LayoutParams(
                     Ui.dp(this, AdaptiveLayout.NAV_RAIL_WIDTH_DP),
                     ViewGroup.LayoutParams.MATCH_PARENT));
@@ -176,14 +189,14 @@ public final class MainActivity extends Activity {
         item.setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0);
         item.setCompoundDrawableTintList(ColorStateList.valueOf(Ui.MUTED));
         item.setCompoundDrawablePadding(Ui.dp(this, 4));
-        if (Ui.isExpanded(this)) {
+        if (Ui.useSideRail(this)) {
             item.setPadding(Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 8));
         } else {
             item.setPadding(Ui.dp(this, 6), Ui.dp(this, 5), Ui.dp(this, 6), Ui.dp(this, 3));
         }
         item.setOnClickListener(ignored -> showPage(target));
         navItems.put(target, item);
-        if (Ui.isExpanded(this)) {
+        if (Ui.useSideRail(this)) {
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 76));
             if (target == Page.CALLS) params.topMargin = Ui.dp(this, 6);
@@ -202,6 +215,7 @@ public final class MainActivity extends Activity {
             item.getValue().setCompoundDrawableTintList(
                     ColorStateList.valueOf(selected ? Ui.ACCENT : Ui.MUTED));
         }
+        captureMessagesState();
         content.removeAllViews();
         callsStatus = null;
         callsDetail = null;
@@ -213,7 +227,12 @@ public final class MainActivity extends Activity {
         dialNumber = null;
         dialButton = null;
         threadsContainer = null;
+        messagesDetailPane = null;
+        messagesDetailTitle = null;
+        messagesDetailNewButton = null;
+        messagesPanel = null;
         devicesContainer = null;
+        deviceDetailPane = null;
         settingsPermissions = null;
         simSelector = null;
         lastSimSignature = "";
@@ -243,9 +262,6 @@ public final class MainActivity extends Activity {
     }
 
     private View callsPage() {
-        LinearLayout root = Ui.mainPageRoot(this);
-        root.addView(Ui.title(this, "通话"));
-
         LinearLayout connection = Ui.card(this);
         connection.addView(Ui.overline(this, "连接"));
         callsStatus = Ui.label(this, "检查中", 18, Ui.TEXT, Gravity.START);
@@ -261,7 +277,6 @@ public final class MainActivity extends Activity {
         reconnect.setOnClickListener(ignored -> restartConnection());
         actions.addView(reconnect, Ui.weightStart(this));
         connection.addView(actions, Ui.top(this, 10));
-        root.addView(connection, Ui.top(this, 14));
 
         activeCard = Ui.card(this);
         activeCard.setBackground(Ui.rounded(Ui.SURFACE_HIGH, 20, Ui.BORDER, 1, this));
@@ -275,7 +290,6 @@ public final class MainActivity extends Activity {
         activeAction.setTextColor(Ui.BG);
         activeAction.setOnClickListener(ignored -> openActiveCall());
         activeCard.addView(activeAction, Ui.top(this, 10));
-        root.addView(activeCard, Ui.top(this, 10));
 
         LinearLayout dial = Ui.card(this);
         dial.addView(Ui.overline(this, "拨号"));
@@ -293,19 +307,110 @@ public final class MainActivity extends Activity {
         dial.addView(dialButton, Ui.top(this, 12));
         dial.addView(Ui.description(this, "通话由已配对安卓手机的运营商 SIM 完成；"
                 + "音频走同一 Wi-Fi 的 VoWLAN。"), Ui.top(this, 8));
-        root.addView(dial, Ui.top(this, 10));
 
-        root.addView(Ui.sectionTitle(this, "最近通话"), Ui.top(this, 22));
+        boolean split = Ui.isExpanded(this);
+        LinearLayout recentBlock = new LinearLayout(this);
+        recentBlock.setOrientation(LinearLayout.VERTICAL);
+        recentBlock.addView(Ui.title(this, "最近通话"));
+        recentBlock.addView(Ui.description(this, split
+                ? "点选最近通话可填入右侧拨号。"
+                : "点选最近通话可填入上方拨号。"), Ui.top(this, 4));
         recentContainer = new LinearLayout(this);
         recentContainer.setOrientation(LinearLayout.VERTICAL);
-        root.addView(recentContainer, Ui.top(this, 8));
+        recentBlock.addView(recentContainer, Ui.top(this, 10));
+
+        if (split) {
+            LinearLayout leftRoot = new LinearLayout(this);
+            leftRoot.setOrientation(LinearLayout.VERTICAL);
+            leftRoot.setPadding(0, 0, 0, Ui.dp(this, 20));
+            leftRoot.addView(recentBlock);
+            LinearLayout rightRoot = new LinearLayout(this);
+            rightRoot.setOrientation(LinearLayout.VERTICAL);
+            rightRoot.setPadding(0, 0, 0, Ui.dp(this, 20));
+            rightRoot.addView(Ui.title(this, "通话"));
+            rightRoot.addView(connection, Ui.top(this, 12));
+            rightRoot.addView(activeCard, Ui.top(this, 10));
+            rightRoot.addView(dial, Ui.top(this, 10));
+            return splitPage(Ui.scroll(this, leftRoot), Ui.scroll(this, rightRoot), 0.42f, 0.58f);
+        }
+        LinearLayout root = Ui.mainPageRoot(this);
+        root.addView(Ui.title(this, "通话"));
+        root.addView(connection, Ui.top(this, 14));
+        root.addView(activeCard, Ui.top(this, 10));
+        root.addView(dial, Ui.top(this, 10));
+        root.addView(recentBlock, Ui.top(this, 22));
         return Ui.scroll(this, root);
     }
 
+    /**
+     * Two-pane wrapper: panes are independently scrollable and split by a
+     * subtle divider, while outer padding keeps them inside the readable area.
+     */
+    private View splitPage(View left, View right, float leftWeight, float rightWeight) {
+        LinearLayout split = new LinearLayout(this);
+        split.setOrientation(LinearLayout.HORIZONTAL);
+        int side = Math.max(14, AdaptiveLayout.mainSidePaddingDp(Ui.windowWidthDp(this)));
+        split.setPadding(Ui.dp(this, side), Ui.dp(this, 4), Ui.dp(this, side), 0);
+        split.addView(left, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, leftWeight));
+        View divider = new View(this);
+        divider.setBackgroundColor(Ui.BORDER);
+        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(
+                Ui.dp(this, 1), ViewGroup.LayoutParams.MATCH_PARENT);
+        dividerParams.topMargin = Ui.dp(this, 8);
+        dividerParams.bottomMargin = Ui.dp(this, 12);
+        dividerParams.leftMargin = Ui.dp(this, 10);
+        dividerParams.rightMargin = Ui.dp(this, 10);
+        split.addView(divider, dividerParams);
+        split.addView(right, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, rightWeight));
+        return split;
+    }
+
     private View messagesPage() {
+        boolean split = Ui.isExpanded(this);
+        if (split) {
+            LinearLayout leftRoot = new LinearLayout(this);
+            leftRoot.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout heading = Ui.row(this);
+            heading.addView(Ui.title(this, "短信"), Ui.weight());
+            TextView refresh = Ui.secondaryButton(this, "刷新");
+            refresh.setOnClickListener(ignored -> {
+                RemoteConnectionService.start(this);
+                toast("正在从安卓手机同步");
+            });
+            heading.addView(refresh);
+            leftRoot.addView(heading);
+            leftRoot.addView(Ui.description(this, "选择左侧会话，或在右侧向新号码发送。"),
+                    Ui.top(this, 6));
+            threadsContainer = new LinearLayout(this);
+            threadsContainer.setOrientation(LinearLayout.VERTICAL);
+            ScrollView listScroll = new ScrollView(this);
+            listScroll.setFillViewport(true);
+            listScroll.setClipToPadding(false);
+            threadsContainer.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 20));
+            listScroll.addView(threadsContainer, new ScrollView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            leftRoot.addView(listScroll, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+            messagesDetailPane = new LinearLayout(this);
+            messagesDetailPane.setOrientation(LinearLayout.VERTICAL);
+            showMessagesDetail();
+            return splitPage(leftRoot, messagesDetailPane, 0.42f, 0.58f);
+        }
         LinearLayout root = Ui.mainPageRoot(this);
         LinearLayout heading = Ui.row(this);
         heading.addView(Ui.title(this, "短信"), Ui.weight());
+        TextView compose = Ui.primaryButton(this, "新短信", Ui.ACCENT);
+        compose.setTextColor(Ui.BG);
+        compose.setOnClickListener(ignored -> startActivity(
+                new Intent(this, ConversationActivity.class)
+                        .putExtra(ConversationActivity.EXTRA_NEW, true)));
+        LinearLayout.LayoutParams composeParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        composeParams.rightMargin = Ui.dp(this, 8);
+        heading.addView(compose, composeParams);
         TextView refresh = Ui.secondaryButton(this, "刷新");
         refresh.setOnClickListener(ignored -> {
             RemoteConnectionService.start(this);
@@ -313,15 +418,114 @@ public final class MainActivity extends Activity {
         });
         heading.addView(refresh);
         root.addView(heading, Ui.top(this, 0));
-        root.addView(Ui.description(this, "短信发送和接收均通过已配对的安卓手机。"),
-                Ui.top(this, 6));
+        root.addView(Ui.description(this, "短信发送和接收均通过已配对的安卓手机；"
+                + "点「新短信」可向任意号码发送。"), Ui.top(this, 6));
         threadsContainer = new LinearLayout(this);
         threadsContainer.setOrientation(LinearLayout.VERTICAL);
         root.addView(threadsContainer, Ui.top(this, 14));
         return Ui.scroll(this, root);
     }
 
+    private void showMessagesDetail() {
+        if (messagesDetailPane == null) return;
+        messagesDetailPane.removeAllViews();
+        LinearLayout header = Ui.row(this);
+        header.setPadding(Ui.dp(this, 12), Ui.dp(this, 0), Ui.dp(this, 12), Ui.dp(this, 6));
+        messagesDetailTitle = Ui.label(this, "", 20, Ui.TEXT, Gravity.START);
+        messagesDetailTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        header.addView(messagesDetailTitle, Ui.weight());
+        messagesDetailNewButton = Ui.secondaryButton(this, "新短信");
+        messagesDetailNewButton.setOnClickListener(ignored -> openMessagesCompose());
+        header.addView(messagesDetailNewButton);
+        messagesDetailPane.addView(header);
+        messagesPanel = new SmsConversationPanel(this, messagesSelectedPeer,
+                messagesRecipientDraft, messagesBodyDraft, 12, peer -> {
+            messagesSelectedPeer = peer == null ? "" : peer;
+            messagesRecipientDraft = "";
+            messagesBodyDraft = "";
+            updateMessagesDetailHeader();
+            refreshMessages();
+        });
+        messagesPanel.restoreDraftState(messagesBodySelection, messagesBodyFocused,
+                messagesRecipientSelection, messagesRecipientFocused);
+        messagesDetailPane.addView(messagesPanel.view(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        updateMessagesDetailHeader();
+        messagesPanel.render(true);
+    }
+
+    private void updateMessagesDetailHeader() {
+        if (messagesDetailTitle == null) return;
+        boolean newMode = messagesSelectedPeer == null || messagesSelectedPeer.isEmpty();
+        messagesDetailTitle.setText(newMode ? "新短信" : messagesSelectedPeer);
+        if (messagesDetailNewButton != null) {
+            messagesDetailNewButton.setVisibility(newMode ? View.GONE : View.VISIBLE);
+        }
+    }
+
+    private void openMessagesCompose() {
+        messagesSelectedPeer = "";
+        messagesRecipientDraft = "";
+        messagesBodyDraft = "";
+        messagesRecipientSelection = 0;
+        messagesBodySelection = 0;
+        messagesRecipientFocused = false;
+        messagesBodyFocused = false;
+        showMessagesDetail();
+        refreshMessages();
+    }
+
+    private void openMessagesThread(String peer) {
+        if (peer == null || peer.isEmpty()) {
+            openMessagesCompose();
+            return;
+        }
+        messages.markRead(peer);
+        CallNotifier.clearMessage(this, peer);
+        messagesSelectedPeer = peer;
+        messagesRecipientDraft = "";
+        messagesBodyDraft = "";
+        messagesRecipientSelection = 0;
+        messagesBodySelection = 0;
+        messagesRecipientFocused = false;
+        messagesBodyFocused = false;
+        showMessagesDetail();
+        refreshMessages();
+    }
+
+    private void captureMessagesState() {
+        if (messagesPanel == null) return;
+        messagesPanel.capture();
+        messagesSelectedPeer = messagesPanel.peer();
+        messagesRecipientDraft = messagesPanel.recipientDraft();
+        messagesBodyDraft = messagesPanel.bodyDraft();
+        messagesRecipientSelection = messagesPanel.recipientSelection();
+        messagesBodySelection = messagesPanel.bodySelection();
+        messagesRecipientFocused = messagesPanel.recipientFocused();
+        messagesBodyFocused = messagesPanel.bodyFocused();
+    }
+
     private View devicesPage() {
+        if (Ui.isExpanded(this)) {
+            LinearLayout leftRoot = new LinearLayout(this);
+            leftRoot.setOrientation(LinearLayout.VERTICAL);
+            leftRoot.addView(Ui.title(this, "设备"));
+            leftRoot.addView(Ui.description(this, "选择左侧安卓主机，在右侧查看详情或切换当前设备。"),
+                    Ui.top(this, 6));
+            devicesContainer = new LinearLayout(this);
+            devicesContainer.setOrientation(LinearLayout.VERTICAL);
+            devicesContainer.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 20));
+            ScrollView scroll = new ScrollView(this);
+            scroll.setFillViewport(true);
+            scroll.setClipToPadding(false);
+            scroll.addView(devicesContainer, new ScrollView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            leftRoot.addView(scroll, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            deviceDetailPane = new LinearLayout(this);
+            deviceDetailPane.setOrientation(LinearLayout.VERTICAL);
+            return splitPage(leftRoot, deviceDetailPane, 0.42f, 0.58f);
+        }
         LinearLayout root = Ui.mainPageRoot(this);
         root.addView(Ui.title(this, "设备"));
         root.addView(Ui.description(this, "一个 AirSIM 远程客户端可保存多台安卓主机；"
@@ -337,12 +541,33 @@ public final class MainActivity extends Activity {
     }
 
     private View settingsPage() {
+        LinearLayout tools = buildSettingsTools();
+        settingsPermissions = new LinearLayout(this);
+        settingsPermissions.setOrientation(LinearLayout.VERTICAL);
+        if (Ui.isExpanded(this)) {
+            LinearLayout leftRoot = new LinearLayout(this);
+            leftRoot.setOrientation(LinearLayout.VERTICAL);
+            leftRoot.addView(Ui.title(this, "设置"));
+            leftRoot.addView(Ui.overline(this, "连接与权限"), Ui.top(this, 12));
+            leftRoot.addView(settingsPermissions, Ui.top(this, 8));
+            LinearLayout rightRoot = new LinearLayout(this);
+            rightRoot.setOrientation(LinearLayout.VERTICAL);
+            rightRoot.addView(Ui.title(this, "工具与设备"));
+            rightRoot.addView(Ui.overline(this, "录音、更新与关于"), Ui.top(this, 12));
+            rightRoot.addView(tools, Ui.top(this, 8));
+            return splitPage(Ui.scroll(this, leftRoot), Ui.scroll(this, rightRoot), 0.56f, 0.44f);
+        }
         LinearLayout root = Ui.mainPageRoot(this);
         root.addView(Ui.title(this, "设置"));
         root.addView(Ui.overline(this, "连接与权限"), Ui.top(this, 14));
-        settingsPermissions = new LinearLayout(this);
-        settingsPermissions.setOrientation(LinearLayout.VERTICAL);
         root.addView(settingsPermissions, Ui.top(this, 8));
+        root.addView(tools, Ui.top(this, 18));
+        return Ui.scroll(this, root);
+    }
+
+    private LinearLayout buildSettingsTools() {
+        LinearLayout tools = new LinearLayout(this);
+        tools.setOrientation(LinearLayout.VERTICAL);
 
         LinearLayout recording = Ui.card(this);
         recording.addView(Ui.overline(this, "通话录音"));
@@ -361,7 +586,7 @@ public final class MainActivity extends Activity {
         recordings.setOnClickListener(ignored ->
                 startActivity(new Intent(this, RecordingsActivity.class)));
         recording.addView(recordings, Ui.top(this, 9));
-        root.addView(recording, Ui.top(this, 18));
+        tools.addView(recording);
 
         LinearLayout update = Ui.card(this);
         update.addView(Ui.overline(this, "应用更新"));
@@ -373,7 +598,7 @@ public final class MainActivity extends Activity {
         TextView checkUpdate = Ui.secondaryButton(this, "检查更新");
         checkUpdate.setOnClickListener(ignored -> checkForUpdates(true));
         update.addView(checkUpdate, Ui.top(this, 9));
-        root.addView(update, Ui.top(this, 18));
+        tools.addView(update, Ui.top(this, 12));
 
         LinearLayout about = Ui.card(this);
         about.addView(Ui.overline(this, "关于"));
@@ -382,12 +607,12 @@ public final class MainActivity extends Activity {
         about.addView(Ui.description(this, "版本 " + versionName()
                 + " · 通过 VoWLAN 控制已配对的安卓手机\n"
                 + "不承载 SIM、不读取本机短信、不替代紧急呼叫。"), Ui.top(this, 5));
-        root.addView(about, Ui.top(this, 18));
+        tools.addView(about, Ui.top(this, 12));
 
         TextView disconnect = Ui.dangerButton(this, "删除当前配对");
         disconnect.setOnClickListener(ignored -> confirmForget());
-        root.addView(disconnect, Ui.top(this, 18));
-        return Ui.scroll(this, root);
+        tools.addView(disconnect, Ui.top(this, 14));
+        return tools;
     }
 
     private void refreshHeader() {
@@ -432,6 +657,7 @@ public final class MainActivity extends Activity {
             case CALLS -> refreshCalls();
             case MESSAGES -> {
                 if (threadsContainer == null) return;
+                if (messagesPanel != null) messagesPanel.refresh();
                 String signature = messageSignature();
                 if (!signature.equals(lastMessagesSignature)) refreshMessages();
             }
@@ -585,14 +811,21 @@ public final class MainActivity extends Activity {
         if (threads.isEmpty()) {
             LinearLayout empty = Ui.card(this);
             empty.addView(Ui.label(this, "暂无短信", 17, Ui.TEXT, Gravity.START));
-            empty.addView(Ui.description(this, "已配对安卓手机收到的新短信会显示在这里。"),
-                    Ui.top(this, 5));
+            empty.addView(Ui.description(this, messagesDetailPane != null
+                    ? "在右侧输入收件人号码即可发送新短信；收到的短信会显示在这里。"
+                    : "点上方「新短信」可向任意号码发送短信；"
+                    + "已配对安卓手机收到的新短信也会显示在这里。"), Ui.top(this, 5));
             threadsContainer.addView(empty);
             return;
         }
         for (MessageStore.ThreadSummary thread : threads) {
+            boolean selected = messagesDetailPane != null
+                    && thread.peer.equals(messagesSelectedPeer);
             LinearLayout card = Ui.card(this);
             card.setPadding(Ui.dp(this, 14), Ui.dp(this, 13), Ui.dp(this, 14), Ui.dp(this, 13));
+            if (selected) {
+                card.setBackground(Ui.rounded(Ui.SURFACE_HIGH, 20, Ui.ACCENT, 1, this));
+            }
             LinearLayout top = Ui.row(this);
             TextView peer = Ui.label(this, thread.peer, 16, Ui.TEXT, Gravity.START);
             peer.setTypeface(Typeface.DEFAULT_BOLD);
@@ -611,6 +844,10 @@ public final class MainActivity extends Activity {
                     Ui.top(this, 4));
             card.addView(Ui.description(this, formatTime(thread.timestamp)), Ui.top(this, 4));
             card.setOnClickListener(ignored -> {
+                if (messagesDetailPane != null) {
+                    openMessagesThread(thread.peer);
+                    return;
+                }
                 messages.markRead(thread.peer);
                 CallNotifier.clearMessage(this, thread.peer);
                 Intent intent = new Intent(this, ConversationActivity.class)
@@ -625,22 +862,44 @@ public final class MainActivity extends Activity {
         if (devicesContainer == null) return;
         devicesContainer.removeAllViews();
         List<RemoteHost> values = hosts.hosts();
+        boolean split = deviceDetailPane != null;
         if (values.isEmpty()) {
+            if (split) selectedDeviceId = "";
             LinearLayout empty = Ui.card(this);
             empty.addView(Ui.label(this, "尚未配对", 17, Ui.TEXT, Gravity.START));
             empty.addView(Ui.description(this, "在安卓手机打开 AirSIM 配对窗口，"
                     + "然后扫描或输入地址。"), Ui.top(this, 5));
             devicesContainer.addView(empty);
+            if (split) showDeviceDetail();
             return;
         }
         String activeId = hosts.activeId();
+        if (split) {
+            boolean found = false;
+            for (RemoteHost item : values) {
+                if (item.agentId.equals(selectedDeviceId)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                selectedDeviceId = activeId != null && !activeId.isEmpty()
+                        ? activeId : values.get(0).agentId;
+            }
+        }
         for (RemoteHost host : values) {
+            boolean active = host.agentId.equals(activeId);
+            boolean selected = split && host.agentId.equals(selectedDeviceId);
             LinearLayout card = Ui.card(this);
+            card.setPadding(Ui.dp(this, 14), Ui.dp(this, 13),
+                    Ui.dp(this, 14), Ui.dp(this, 13));
+            if (selected) {
+                card.setBackground(Ui.rounded(Ui.SURFACE_HIGH, 20, Ui.ACCENT, 1, this));
+            }
             LinearLayout top = Ui.row(this);
             TextView name = Ui.label(this, host.displayName(), 17, Ui.TEXT, Gravity.START);
             name.setTypeface(Typeface.DEFAULT_BOLD);
             top.addView(name, Ui.weight());
-            boolean active = host.agentId.equals(activeId);
             TextView badge = Ui.label(this, active ? "当前" : "待机", 11,
                     active ? Ui.ACCENT : Ui.MUTED, Gravity.END);
             top.addView(badge);
@@ -651,6 +910,14 @@ public final class MainActivity extends Activity {
             if (host.lastError != null && !host.lastError.isEmpty()) {
                 card.addView(Ui.label(this, host.lastError, 12, Ui.WARNING, Gravity.START),
                         Ui.top(this, 4));
+            }
+            if (split) {
+                card.setOnClickListener(ignored -> {
+                    selectedDeviceId = host.agentId;
+                    refreshDevices();
+                });
+                devicesContainer.addView(card, Ui.top(this, 10));
+                continue;
             }
             LinearLayout actions = Ui.row(this);
             if (!active) {
@@ -669,6 +936,74 @@ public final class MainActivity extends Activity {
             card.addView(actions, Ui.top(this, 10));
             devicesContainer.addView(card, Ui.top(this, 10));
         }
+        if (split) showDeviceDetail();
+    }
+
+    private void showDeviceDetail() {
+        if (deviceDetailPane == null) return;
+        deviceDetailPane.removeAllViews();
+        LinearLayout header = Ui.row(this);
+        header.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 12), Ui.dp(this, 8));
+        TextView title = Ui.label(this, "设备详情", 20, Ui.TEXT, Gravity.START);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        header.addView(title, Ui.weight());
+        TextView pair = Ui.secondaryButton(this, "配对新主机");
+        pair.setOnClickListener(ignored -> startActivity(new Intent(this, PairingActivity.class)));
+        header.addView(pair);
+        deviceDetailPane.addView(header);
+
+        RemoteHost selected = null;
+        for (RemoteHost item : hosts.hosts()) {
+            if (item.agentId.equals(selectedDeviceId)) {
+                selected = item;
+                break;
+            }
+        }
+        if (selected == null) {
+            LinearLayout empty = Ui.card(this);
+            empty.addView(Ui.label(this, "尚未配对", 17, Ui.TEXT, Gravity.START));
+            empty.addView(Ui.description(this, "点右上角「配对新主机」添加安卓 AirSIM 主机。"),
+                    Ui.top(this, 5));
+            deviceDetailPane.addView(empty);
+            return;
+        }
+        final RemoteHost chosen = selected;
+        boolean active = chosen.agentId.equals(hosts.activeId());
+        LinearLayout card = Ui.card(this);
+        card.addView(Ui.overline(this, active ? "当前设备" : "已配对设备"));
+        TextView name = Ui.label(this, chosen.displayName(), 22, Ui.TEXT, Gravity.START);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(name, Ui.top(this, 5));
+        if (!chosen.modelLine().isEmpty()) {
+            card.addView(Ui.description(this, chosen.modelLine()), Ui.top(this, 4));
+        }
+        card.addView(Ui.description(this, chosen.addressLine()), Ui.top(this, 4));
+        if (chosen.hasRelay()) {
+            card.addView(Ui.description(this, "Relay · " + chosen.relayUrl),
+                    Ui.top(this, 4));
+        }
+        if (chosen.lastError != null && !chosen.lastError.isEmpty()) {
+            card.addView(Ui.label(this, chosen.lastError, 12, Ui.WARNING, Gravity.START),
+                    Ui.top(this, 6));
+        }
+        card.addView(Ui.description(this, "拨号和短信使用当前选中的安卓主机；"
+                + "切换后后台连接会重新启动。"), Ui.top(this, 8));
+        LinearLayout actions = Ui.row(this);
+        if (!active) {
+            TextView use = Ui.secondaryButton(this, "设为当前");
+            use.setOnClickListener(ignored -> {
+                hosts.setActive(chosen.agentId);
+                RemoteConnectionService.start(this);
+                refreshDevices();
+                refreshHeader();
+            });
+            actions.addView(use, Ui.weightEnd(this));
+        }
+        TextView remove = Ui.dangerButton(this, "删除");
+        remove.setOnClickListener(ignored -> confirmForget(chosen));
+        actions.addView(remove, Ui.weightStart(this));
+        card.addView(actions, Ui.top(this, 10));
+        deviceDetailPane.addView(card);
     }
 
     private void refreshSettings() {
@@ -1199,19 +1534,16 @@ public final class MainActivity extends Activity {
         String notes = release.notes == null ? "" : release.notes.trim();
         String message = (notes.isEmpty() ? "包含最新修复。" : notes)
                 + "\n\n安装包：" + size
-                + "\n下载完成后会启动系统安装器；同签名覆盖安装可保留配对数据。";
+                + "\n下载完成后由系统安装器确认安装；支持的系统可选择「仅本次允许」，"
+                + "同签名覆盖安装可保留配对数据。";
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("发现新版本 " + release.version
                         + (release.serial > 0 ? " test" + release.serial : ""))
                 .setMessage(message)
                 .setNegativeButton("稍后", (ignored, which) -> UpdateManager.dismiss(this, release.tag))
                 .setPositiveButton("下载并更新", (ignored, which) -> {
-                    boolean started = UpdateManager.beginUpdate(this, release);
-                    if (started) {
-                        toast("正在后台下载更新…");
-                    } else {
-                        toast("请允许 AirSIM 安装未知应用，返回后会自动继续下载");
-                    }
+                    UpdateManager.beginUpdate(this, release);
+                    toast("正在后台下载更新…");
                 })
                 .create();
         dialog.setOnDismissListener(ignored -> updateDialogShowing = false);
@@ -1222,7 +1554,7 @@ public final class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "1.0.2";
+            return "1.0.3";
         }
     }
 
@@ -1242,6 +1574,7 @@ public final class MainActivity extends Activity {
      */
     private void rebuildForWindowChange() {
         if (hosts == null) return;
+        captureMessagesState();
         String dialDraft = dialNumber == null ? null : dialNumber.getText().toString();
         int dialSelection = dialNumber == null ? 0 : dialNumber.getSelectionStart();
         String relayDraft = relayUrlInput == null ? null : relayUrlInput.getText().toString();
@@ -1287,11 +1620,11 @@ public final class MainActivity extends Activity {
                 relayUrlInput.setText(relayDraft);
             }
         }
-        if (UpdateManager.resumePending(this) != null) toast("继续下载更新…");
         handler.postDelayed(this::maybeCheckUpdates, 800);
     }
 
     @Override protected void onPause() {
+        captureMessagesState();
         handler.removeCallbacks(refreshTask);
         super.onPause();
     }

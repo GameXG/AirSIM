@@ -7,6 +7,9 @@ public final class AdaptiveLayoutTests {
         check(!AdaptiveLayout.isExpanded(599), "below 600dp stays compact");
         check(AdaptiveLayout.isExpanded(600), "600dp is expanded");
         check(AdaptiveLayout.isExpanded(840), "unfolded inner screen is expanded");
+        check(!AdaptiveLayout.useSideRail(840),
+                "fold inner-screen width is kept for two content panes");
+        check(AdaptiveLayout.useSideRail(1000), "tablet width may use the side rail");
 
         int compactSide = AdaptiveLayout.sidePaddingDp(360, 760);
         check(compactSide >= 16, "compact padding keeps content off edges");

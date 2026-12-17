@@ -9,6 +9,8 @@ package com.airsim.remote;
  */
 public final class AdaptiveLayout {
     public static final int EXPANDED_MIN_WIDTH_DP = 600;
+    /** Side navigation is reserved for tablets/very wide windows; foldables keep full width for two panes. */
+    public static final int NAV_RAIL_MIN_WIDTH_DP = 1000;
     public static final int NAV_RAIL_WIDTH_DP = 88;
     public static final int MAIN_CONTENT_MAX_DP = 760;
     public static final int FORM_CONTENT_MAX_DP = 640;
@@ -22,9 +24,14 @@ public final class AdaptiveLayout {
 
     private AdaptiveLayout() {}
 
-    /** Expanded windows use the side navigation rail and wider content rules. */
+    /** Expanded windows use two-pane content layouts. */
     public static boolean isExpanded(int widthDp) {
         return widthDp >= EXPANDED_MIN_WIDTH_DP;
+    }
+
+    /** Only very wide windows trade width for a persistent side navigation rail. */
+    public static boolean useSideRail(int widthDp) {
+        return widthDp >= NAV_RAIL_MIN_WIDTH_DP;
     }
 
     /** Horizontal padding that keeps content inside maxWidthDp and centered. */
@@ -34,9 +41,9 @@ public final class AdaptiveLayout {
         return Math.max(MIN_SIDE_PADDING_DP, side);
     }
 
-    /** MainActivity content sits beside the navigation rail when expanded. */
+    /** MainActivity content sits beside the navigation rail only on very wide windows. */
     public static int mainSidePaddingDp(int widthDp) {
-        int available = isExpanded(widthDp)
+        int available = useSideRail(widthDp)
                 ? Math.max(0, widthDp - NAV_RAIL_WIDTH_DP) : widthDp;
         return Math.max(18, sidePaddingDp(available, MAIN_CONTENT_MAX_DP));
     }

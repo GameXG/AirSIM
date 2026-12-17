@@ -26,6 +26,9 @@ public final class UpdateInstallReceiver extends BroadcastReceiver {
         String message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
         String path = intent.getStringExtra(EXTRA_PATH);
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            // Launch the system confirmation. Android 17 QPR2+ renders the
+            // inline install-permission prompt (including "Only this time")
+            // here; older systems show their own dialog/settings hand-off.
             Intent confirm = parcelable(intent);
             if (confirm != null) {
                 confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -36,6 +39,8 @@ public final class UpdateInstallReceiver extends BroadcastReceiver {
         if (status == PackageInstaller.STATUS_SUCCESS) {
             if (path != null) new File(path).delete();
             notify(context, "AirSIM 更新已安装", "下次启动将使用新版本。", false);
+        } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
+            notify(context, "AirSIM 更新已取消", "未安装新版本，可稍后重新检查更新。", false);
         } else {
             notify(context, "AirSIM 更新安装失败",
                     message == null || message.isBlank() ? "系统安装器拒绝了更新" : message, true);

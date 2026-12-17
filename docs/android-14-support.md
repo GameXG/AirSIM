@@ -141,8 +141,12 @@ SIM 自检；0.2.1 增加 GitHub Releases 更新检查、`dataSync` 前台下载
 声明 `resizeableActivity` 与 Activity `configChanges` 并在 `onConfigurationChanged`
 保留页面、草稿、配对表单、通话计时／音频状态和滚动位置；未保存 Relay 时始终预填官方
 `https://airsim-push.remotepilot.site`，`/healthz` 仅作能力提示，配对时可按默认地址自动
-保存注册；详见 [发布说明](releases/airsim-remote-1.0.2.md)。Android 不使用 APNs，后台
-唤醒仍依赖前台服务。构建与使用见
+保存注册；详见 [发布说明](releases/airsim-remote-1.0.2.md)。`1.0.3 (11)` 已发布 GitHub
+Release：宽屏使用真正左右双栏（通话左最近通话／右拨号，短信左列表／右会话或新短信，
+设备左列表／右详情，设置左权限连接／右工具；侧边导航仅 ≥1000dp）；短信页新增「新短信」
+可向任意号码发送短信；更新不再预先跳转「安装未知应用」设置页，改由系统
+`PackageInstaller` 提示权限，Android 17 QPR2+ 可选「仅本次允许」临时授权。Android 不使用
+APNs，后台唤醒仍依赖前台服务。构建与使用见
 [Android 远程客户端](../android/airsim-remote/README.md)。
 
 ## 相关文档

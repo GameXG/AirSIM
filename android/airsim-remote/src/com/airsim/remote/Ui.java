@@ -49,6 +49,10 @@ public final class Ui {
         return AdaptiveLayout.isExpanded(windowWidthDp(context));
     }
 
+    public static boolean useSideRail(Context context) {
+        return AdaptiveLayout.useSideRail(windowWidthDp(context));
+    }
+
     public static GradientDrawable rounded(int fill, int radiusDp, int stroke, int strokeDp,
                                            Context context) {
         GradientDrawable drawable = new GradientDrawable();
@@ -78,7 +82,7 @@ public final class Ui {
 
     public static LinearLayout pageRoot(Context context, int maxContentDp, boolean withRail) {
         int width = windowWidthDp(context);
-        if (withRail && AdaptiveLayout.isExpanded(width)) {
+        if (withRail && AdaptiveLayout.useSideRail(width)) {
             width = Math.max(0, width - AdaptiveLayout.NAV_RAIL_WIDTH_DP);
         }
         int side = Math.max(18,

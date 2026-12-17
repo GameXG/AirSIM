@@ -23,8 +23,16 @@ main，未部署 Relay、未发布主机 APK 或新 Agent。`1.0.2 (10)` 已发�
 Worker：适配折叠屏／可变窗口（底部／侧边导航、内容限宽居中、通话宽屏双栏与可滚动键盘、
 短信气泡自适应，Activity 配置变化保留页面／草稿／配对表单／通话状态与滚动位置，裁切
 insets），未保存 Relay 时始终预填官方 `https://airsim-push.remotepilot.site`（`/healthz`
-仅作能力提示，配对未保存时默认云端并自动保存注册，可被自建 Relay 覆盖）。真机运营商通话、
-Relay 短信、E2E 解密、录音播放、锁屏全屏、双卡短信、折叠屏真机和 OEM 双向音频仍待验收。
+仅作能力提示，配对未保存时默认云端并自动保存注册，可被自建 Relay 覆盖）。`1.0.3 (11)`
+已发布 GitHub Release `airsim-remote-v1.0.3`（`AirSIM.apk` 1,827,411 bytes，
+SHA-256 `901ebb3bdadbf7a401bd5b755ab8006478afbe41119dcb7d4ba18123d248c4b3`），未安装、
+未部署 Worker：折叠屏 ≥600dp 使用真正左右双栏（通话左最近通话／右拨号，短信左
+列表／右会话或新短信，设备左列表／右详情，设置左权限连接／右工具；侧边导航仅 ≥1000dp），
+两栏独立滚动并保留选中项与草稿；短信页新增「新短信」可向任意收件人号码发送短信并保存
+本地会话；更新不再预查或跳转安装未知应用设置页，交给系统 `PackageInstaller` 提示权限，Android 17
+QPR2+ 支持内联「仅本次允许」临时授权；旧 Android 仍由系统安装器引导设置，1.0.2 首次
+升级到 1.0.3 仍走旧流程。真机运营商通话、Relay 短信、新号码短信、E2E 解密、录音播放、
+锁屏全屏、双卡短信、折叠屏真机、更新临时授权回收和 OEM 双向音频仍待验收。
 
 2026-10-31 发布准备：Apps `v0.9.8.20`，Android `0.9.8.20 (125)`、iOS／Watch／Live Activity `0.9.8 (152)`，见 `docs/releases/0.9.8.20.md`。用户授权本轮提交推送 VoBLE、GitHub Release 与 TestFlight 上传；不部署 Worker、不发布 Linux Agent、不改变现有 Latest 标记。TestFlight 必须使用 production APNs，上传／处理／外测状态分开记录。以下版本和授权仅为历史记录，不能扩展未来任务权限。
 

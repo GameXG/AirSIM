@@ -39,7 +39,22 @@ window width (bottom/side navigation, max-width content, two-pane scrollable cal
 fluid SMS bubbles), declares Activity configChanges/onConfigurationChanged to preserve page,
 dial/SMS drafts, pairing form, call timer/audio state and scroll across fold/unfold,
 rotation or split-screen, and includes display-cutout insets and resizeableActivity.
-Upstream kai-wu-cortex/AirSIM develop
+Version 1.0.3 is published as GitHub Release airsim-remote-v1.0.3 (AirSIM.apk 1,827,411
+bytes, SHA-256 901ebb3bdadbf7a401bd5b755ab8006478afbe41119dcb7d4ba18123d248c4b3; not
+installed, Relay not deployed, not physically verified on a foldable) and adds true two-pane
+expanded layouts at >=600dp:
+Calls split recent calls (left) / connection+dial (right), Messages split thread list
+(left) / selected conversation or new-message composer (right), Devices split host list
+(left) / selected host detail (right), Settings split permissions+Relay+mode (left) /
+recording+update+about (right), with independent scroll, selected highlighting and draft
+restore across fold/unfold; the navigation rail is now only for >=1000dp, leaving foldable
+inner width for both panes. It also adds a New SMS entry on the Messages page so a
+recipient number can be entered and sent a new thread (saved locally after host send), and
+removes the pre-download install-permission pre-check and Settings redirect; it lets the
+system PackageInstaller prompt handle REQUEST_INSTALL_PACKAGES, enabling Android 17 QPR2+
+inline Only-this-time temporary grants instead of forcing persistent unknown-source access
+(older Android keeps the system installer's Settings hand-off). Existing 1.0.2 still uses
+its old flow for the first update to 1.0.3. Upstream kai-wu-cortex/AirSIM develop
 (0.9.11, iOS 218 / Android 157) is merged. Operator calls, Relay SMS, lock-screen full
 screen, dual-SIM SMS, OEM two-way audio and real foldable hardware still need physical
 acceptance.

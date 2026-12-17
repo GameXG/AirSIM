@@ -112,6 +112,11 @@ case "$MANIFEST" in
   *'".RecordingsActivity"'*) ;;
   *) echo "FAIL: recordings activity missing" >&2; exit 1 ;;
 esac
+if grep -qE 'canRequestPackageInstalls\(\)|ACTION_MANAGE_UNKNOWN_APP_SOURCES' \
+    "$ROOT/src/com/airsim/remote/UpdateManager.java"; then
+  echo "FAIL: update flow must leave install permission to the system installer" >&2
+  exit 1
+fi
 for foldable_attr in \
   "resizeableActivity" \
   "configChanges" \

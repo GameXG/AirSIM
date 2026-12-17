@@ -1,12 +1,7 @@
 package com.airsim.remote;
 
 import android.content.Context;
-import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
-import android.net.Uri;
-import android.os.Build;
-import android.provider.Settings;
 
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -17,10 +12,6 @@ public final class UpdateManager {
     private static final String FILE = "airsim_remote_updates";
     private static final String LAST_CHECK = "last_check";
     private static final String DISMISSED_TAG = "dismissed_tag";
-    private static final String PENDING_TAG = "pending_tag";
-    private static final String PENDING_URL = "pending_url";
-    private static final String PENDING_NOTES = "pending_notes";
-    private static final String PENDING_SIZE = "pending_size";
     private static final long CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000;
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private static final java.util.concurrent.atomic.AtomicBoolean CHECKING =
@@ -71,68 +62,17 @@ public final class UpdateManager {
         preferences(context).edit().putString(DISMISSED_TAG, tag == null ? "" : tag).apply();
     }
 
-    /** Starts the foreground download, or asks for the unknown-sources grant first. */
+    /**
+     * Starts the foreground download and hands installation to the system
+     * PackageInstaller. Do not pre-check canRequestPackageInstalls or send the
+     * user to the unknown-sources settings page: Android 17 QPR2+ shows an
+     * inline system prompt with "Only this time", "Always allow" and
+     * "Don't allow", while older releases show their own system dialog. A
+     * pre-check bypasses the temporary option on newer releases.
+     */
     public static boolean beginUpdate(Context context, UpdateChecker.Release release) {
-        if (!canInstall(context)) {
-            rememberPending(context, release);
-            openInstallPermission(context);
-            return false;
-        }
-        forgetPending(context);
         UpdateService.start(context, release);
         return true;
-    }
-
-    /** After returning from the unknown-sources settings page. */
-    public static UpdateChecker.Release resumePending(Context context) {
-        if (!canInstall(context)) return null;
-        SharedPreferences preferences = preferences(context);
-        String tag = preferences.getString(PENDING_TAG, "");
-        String url = preferences.getString(PENDING_URL, "");
-        if (tag == null || tag.isEmpty() || url == null || url.isEmpty()) return null;
-        UpdateChecker.Version version = null;
-        try {
-            java.util.regex.Matcher match = java.util.regex.Pattern
-                    .compile("^airsim-remote-v([0-9]{1,9}(?:\\.[0-9]{1,9}){2})(?:-test([0-9]{1,6}))?$")
-                    .matcher(tag);
-            if (match.matches()) {
-                String[] parts = match.group(1).split("\\.");
-                version = new UpdateChecker.Version(Integer.parseInt(parts[0]),
-                        Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));
-            }
-        } catch (Exception ignored) {}
-        if (version == null) {
-            forgetPending(context);
-            return null;
-        }
-        int serial = 0;
-        try {
-            java.util.regex.Matcher match = java.util.regex.Pattern
-                    .compile("-test([0-9]{1,6})$").matcher(tag);
-            if (match.find()) serial = Integer.parseInt(match.group(1));
-        } catch (Exception ignored) {}
-        UpdateChecker.Release release = new UpdateChecker.Release(tag, version, serial,
-                preferences.getString(PENDING_NOTES, ""), url,
-                preferences.getLong(PENDING_SIZE, 0));
-        forgetPending(context);
-        UpdateService.start(context, release);
-        return release;
-    }
-
-    public static boolean canInstall(Context context) {
-        if (Build.VERSION.SDK_INT < 26) return true;
-        return context.getPackageManager().canRequestPackageInstalls();
-    }
-
-    public static void openInstallPermission(Context context) {
-        try {
-            Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:" + context.getPackageName()));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(intent);
-        } catch (Exception unavailable) {
-            // The user can still grant it from system settings.
-        }
     }
 
     public static String installedVersion(Context context) {
@@ -152,24 +92,6 @@ public final class UpdateManager {
         } catch (Exception unknown) {
             return 0;
         }
-    }
-
-    private static void rememberPending(Context context, UpdateChecker.Release release) {
-        preferences(context).edit()
-                .putString(PENDING_TAG, release.tag)
-                .putString(PENDING_URL, release.assetUrl)
-                .putString(PENDING_NOTES, release.notes)
-                .putLong(PENDING_SIZE, release.size)
-                .apply();
-    }
-
-    private static void forgetPending(Context context) {
-        preferences(context).edit()
-                .remove(PENDING_TAG)
-                .remove(PENDING_URL)
-                .remove(PENDING_NOTES)
-                .remove(PENDING_SIZE)
-                .apply();
     }
 
     private static SharedPreferences preferences(Context context) {

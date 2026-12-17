@@ -25,6 +25,7 @@ import java.util.List;
 /** SMS thread backed by the paired Android host. */
 public final class ConversationActivity extends Activity {
     public static final String EXTRA_PEER = "peer";
+    public static final String EXTRA_NEW = "new_message";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable refreshTask = new Runnable() {
         @Override public void run() {
@@ -32,9 +33,12 @@ public final class ConversationActivity extends Activity {
             handler.postDelayed(this, 1_500);
         }
     };
-    private String peer;
+    private String peer = "";
     private MessageStore messages;
     private HostStore hosts;
+    private TextView titleView;
+    private LinearLayout recipientBox;
+    private EditText recipientInput;
     private LinearLayout messageList;
     private ScrollView scroll;
     private EditText input;
@@ -43,17 +47,22 @@ public final class ConversationActivity extends Activity {
     private String draft = "";
     private int draftSelection = 0;
     private boolean draftFocused;
+    private String recipientDraft = "";
+    private int recipientSelection = 0;
+    private boolean recipientFocused;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        peer = getIntent().getStringExtra(EXTRA_PEER);
-        if (peer == null || peer.isBlank()) {
+        String requestedPeer = getIntent().getStringExtra(EXTRA_PEER);
+        peer = requestedPeer == null ? "" : requestedPeer.trim();
+        boolean newMessage = getIntent().getBooleanExtra(EXTRA_NEW, false);
+        if (peer.isEmpty() && !newMessage) {
             finish();
             return;
         }
         messages = new MessageStore(this);
         hosts = new HostStore(this);
-        messages.markRead(peer);
+        if (!peer.isEmpty()) messages.markRead(peer);
         setContentView(buildPage());
     }
 
@@ -73,13 +82,33 @@ public final class ConversationActivity extends Activity {
         TextView back = Ui.secondaryButton(this, "‹ 短信");
         back.setOnClickListener(ignored -> finish());
         header.addView(back);
-        TextView title = Ui.label(this, peer, 20, Ui.TEXT, Gravity.START);
-        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        titleView = Ui.label(this, peer.isEmpty() ? "新短信" : peer, 20, Ui.TEXT,
+                Gravity.START);
+        titleView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         titleParams.leftMargin = Ui.dp(this, 12);
-        header.addView(title, titleParams);
+        header.addView(titleView, titleParams);
         root.addView(header);
+
+        recipientBox = null;
+        recipientInput = null;
+        if (peer.isEmpty()) {
+            recipientBox = new LinearLayout(this);
+            recipientBox.setOrientation(LinearLayout.VERTICAL);
+            recipientBox.setPadding(Ui.dp(this, side), Ui.dp(this, 0),
+                    Ui.dp(this, side), Ui.dp(this, 8));
+            recipientBox.addView(Ui.overline(this, "新短信收件人"));
+            recipientInput = Ui.input(this, "收件人手机号（含区号或服务号码）",
+                    InputType.TYPE_CLASS_PHONE);
+            recipientInput.setText(recipientDraft);
+            if (!recipientDraft.isEmpty()) {
+                recipientInput.setSelection(Math.max(0,
+                        Math.min(recipientSelection, recipientDraft.length())));
+            }
+            recipientBox.addView(recipientInput, Ui.top(this, 5));
+            root.addView(recipientBox);
+        }
 
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -123,7 +152,8 @@ public final class ConversationActivity extends Activity {
 
     private void render(boolean force) {
         if (messageList == null) return;
-        List<JSONObject> values = messages.messages(peer);
+        List<JSONObject> values = peer.isEmpty()
+                ? new java.util.ArrayList<>() : messages.messages(peer);
         String signature = values.toString();
         if (!force && signature.equals(lastSignature) && messageList.getChildCount() > 0) {
             return;
@@ -132,8 +162,11 @@ public final class ConversationActivity extends Activity {
         messageList.removeAllViews();
         if (values.isEmpty()) {
             LinearLayout empty = Ui.card(this);
-            empty.addView(Ui.label(this, "暂无消息", 17, Ui.TEXT, Gravity.START));
-            empty.addView(Ui.description(this, "发送一条短信开始会话。"), Ui.top(this, 4));
+            empty.addView(Ui.label(this, peer.isEmpty() ? "新短信" : "暂无消息",
+                    17, Ui.TEXT, Gravity.START));
+            empty.addView(Ui.description(this, peer.isEmpty()
+                    ? "输入收件人手机号，在下方编写短信内容后发送。"
+                    : "发送一条短信开始会话。"), Ui.top(this, 4));
             messageList.addView(empty);
         } else {
             for (JSONObject value : values) messageList.addView(bubble(value), Ui.top(this, 7));
@@ -171,7 +204,20 @@ public final class ConversationActivity extends Activity {
 
     private void sendMessage() {
         String body = input.getText().toString().trim();
-        if (body.isEmpty()) return;
+        if (body.isEmpty()) {
+            toast("请输入短信内容");
+            return;
+        }
+        String targetPeer = peer;
+        if (targetPeer.isEmpty()) {
+            if (recipientInput == null) return;
+            targetPeer = recipientInput.getText().toString().trim();
+            if (targetPeer.isEmpty()) {
+                toast("请输入收件人手机号");
+                recipientInput.requestFocus();
+                return;
+            }
+        }
         RemoteHost host = hosts.active();
         if (host == null) {
             toast("请先配对安卓主机");
@@ -179,14 +225,16 @@ public final class ConversationActivity extends Activity {
         }
         send.setEnabled(false);
         send.setText("发送中…");
+        if (recipientInput != null) recipientInput.setEnabled(false);
         boolean relay = "relay".equals(RemoteState.transport)
                 || (CloudRelayStore.isHostCurrent(this, host) && host.relayPreferred());
         String simAccount = host.simAccount == null ? "" : host.simAccount;
+        final String finalTarget = targetPeer;
         new Thread(() -> {
             String error = "";
             try {
-                if (relay) new RelayApi(host).sendSms(host.agentId, peer, body, simAccount);
-                else new AirSIMApi(host).sendSms(peer, body, simAccount);
+                if (relay) new RelayApi(host).sendSms(host.agentId, finalTarget, body, simAccount);
+                else new AirSIMApi(host).sendSms(finalTarget, body, simAccount);
             } catch (Exception failure) {
                 error = failure.getMessage() == null ? "短信发送失败" : failure.getMessage();
             }
@@ -194,12 +242,22 @@ public final class ConversationActivity extends Activity {
             runOnUiThread(() -> {
                 send.setEnabled(true);
                 send.setText("发送");
+                if (recipientInput != null) recipientInput.setEnabled(true);
                 if (!finalError.isEmpty()) {
                     toast(finalError);
                     return;
                 }
-                messages.addOutgoing(peer, body);
+                messages.addOutgoing(finalTarget, body);
+                if (peer.isEmpty()) {
+                    peer = finalTarget;
+                    messages.markRead(peer);
+                    CallNotifier.clearMessage(this, peer);
+                    if (recipientBox != null) recipientBox.setVisibility(View.GONE);
+                    if (titleView != null) titleView.setText(peer);
+                }
                 input.setText("");
+                draft = "";
+                draftSelection = 0;
                 render(true);
             });
         }, "airsim-sms-send").start();
@@ -231,11 +289,22 @@ public final class ConversationActivity extends Activity {
             draftSelection = Math.max(0, input.getSelectionStart());
             draftFocused = input.hasFocus();
         }
+        if (recipientInput != null) {
+            recipientDraft = recipientInput.getText().toString();
+            recipientSelection = Math.max(0, recipientInput.getSelectionStart());
+            recipientFocused = recipientInput.hasFocus();
+        }
         setContentView(buildPage());
         if (input != null) {
             input.setText(draft);
             input.setSelection(Math.max(0, Math.min(draftSelection, draft.length())));
             if (draftFocused) input.requestFocus();
+        }
+        if (recipientInput != null) {
+            recipientInput.setText(recipientDraft);
+            recipientInput.setSelection(Math.max(0,
+                    Math.min(recipientSelection, recipientDraft.length())));
+            if (recipientFocused) recipientInput.requestFocus();
         }
         lastSignature = "";
         render(true);
@@ -249,7 +318,7 @@ public final class ConversationActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        messages.markRead(peer);
+        if (!peer.isEmpty()) messages.markRead(peer);
         handler.removeCallbacks(refreshTask);
         handler.post(refreshTask);
     }
@@ -258,6 +327,10 @@ public final class ConversationActivity extends Activity {
         if (input != null) {
             draft = input.getText().toString();
             draftSelection = Math.max(0, input.getSelectionStart());
+        }
+        if (recipientInput != null) {
+            recipientDraft = recipientInput.getText().toString();
+            recipientSelection = Math.max(0, recipientInput.getSelectionStart());
         }
         handler.removeCallbacks(refreshTask);
         super.onPause();

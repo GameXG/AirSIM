@@ -151,7 +151,9 @@ Release：宽屏使用真正左右双栏（通话左最近通话／右拨号，�
 通话／右通话功能，其它菜单同格式），紧凑窗口仍为底部导航和单栏；详见
 [发布说明](releases/airsim-remote-1.0.4.md)。`1.0.5 (13)` 已发布 GitHub Release：修复
 展开时最左侧菜单整体及各项内容垂直居中（对称内边距、移除额外顶边距），详见
-[发布说明](releases/airsim-remote-1.0.5.md)。Android 不使用 APNs，后台唤醒仍依赖前台服务。构建与使用见
+[发布说明](releases/airsim-remote-1.0.5.md)。`1.0.6 (14)` 已发布 GitHub Release：为左侧
+菜单项增加垂直外边距和适当间距，保持整体垂直居中、等宽双栏和紧凑底部导航，详见
+[发布说明](releases/airsim-remote-1.0.6.md)。Android 不使用 APNs，后台唤醒仍依赖前台服务。构建与使用见
 [Android 远程客户端](../android/airsim-remote/README.md)。
 
 ## 相关文档

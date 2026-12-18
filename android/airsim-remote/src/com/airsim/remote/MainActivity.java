@@ -198,7 +198,9 @@ public final class MainActivity extends Activity {
         navItems.put(target, item);
         if (Ui.useSideRail(this)) {
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 76));
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.topMargin = Ui.dp(this, 8);
+            params.bottomMargin = Ui.dp(this, 8);
             bottomBar.addView(item, params);
         } else {
             bottomBar.addView(item, new LinearLayout.LayoutParams(
@@ -1553,7 +1555,7 @@ public final class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "1.0.5";
+            return "1.0.6";
         }
     }
 

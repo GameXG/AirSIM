@@ -40,7 +40,11 @@ Releases 检查、`dataSync` 后台下载和系统 `PackageInstaller` 覆盖安�
 `1.0.5 (13)` 已发布 GitHub Release `airsim-remote-v1.0.5`（`AirSIM.apk` 1,827,411 bytes，
 SHA-256 `81818d3ea718c4053d6263fb9f444a8adf5d29a5d5324c23d5588545d3adc7e1`），未安装、
 未部署 Worker：展开时最左侧菜单整组及各项内容垂直居中，菜单栏／菜单项上下内边距对称并
-移除「通话」项额外顶边距。真机通话、Relay 短信发送、E2E 解密、录音播放、锁屏全屏、双卡短信、新号码
+移除「通话」项额外顶边距。`1.0.6 (14)` 已发布 GitHub Release `airsim-remote-v1.0.6`
+（`AirSIM.apk` 1,827,411 bytes，SHA-256 `fe9001f87f2c3c01382b6a3590681f263410e94b0d6cc2b21745fd4770e70147`），
+未安装、未部署 Worker：左侧菜单项改为内容自适应高度并增加上下各 8dp 外边距，相邻菜单项
+之间形成 16dp 外间距，仍整体垂直居中；1.0.4 的双栏布局与紧凑底部导航不变。真机通话、
+Relay 短信发送、E2E 解密、录音播放、锁屏全屏、双卡短信、新号码
 短信真机发送、折叠屏真机、更新临时授权真机回收、OEM 双向音频仍待验收。
 
 2026-10-31 发布准备：Apps `v0.9.8.20`，Android `0.9.8.20 (125)`、Apple `0.9.8 (152)`，见 `docs/releases/0.9.8.20.md`。本轮授权提交推送 VoBLE、GitHub Release 与 TestFlight 上传；不部署 Worker、不发布 Linux Agent、不改变现有 Latest 标记。TestFlight 使用 production APNs，上传／处理／外测可用分别核实。下文旧候选与授权仅为历史记录。

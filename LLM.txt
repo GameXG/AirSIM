@@ -67,7 +67,13 @@ bytes, SHA-256 81818d3ea718c4053d6263fb9f444a8adf5d29a5d5324c23d5588545d3adc7e1;
 installed, Relay not deployed, not physically verified on a foldable) and vertically
 centers the entire left navigation rail content with symmetric rail and item padding,
 removing the extra top margin from the Calls entry; the expanded two-column layout and
-compact bottom navigation are unchanged.
+compact bottom navigation are unchanged. Version 1.0.6 is published as GitHub Release
+airsim-remote-v1.0.6 (AirSIM.apk 1,827,411 bytes, SHA-256
+fe9001f87f2c3c01382b6a3590681f263410e94b0d6cc2b21745fd4770e70147; not installed, Relay not
+deployed, not physically verified on a foldable) and increases spacing between the left
+rail menu items: items use wrap-content height with 8dp top/bottom margins, adding 16dp
+between neighboring items (about 32dp visual whitespace with the existing item padding)
+while the group remains vertically and horizontally centered.
 Upstream kai-wu-cortex/AirSIM develop
 (0.9.11, iOS 218 / Android 157) is merged. Operator calls, Relay SMS, lock-screen full
 screen, dual-SIM SMS, OEM two-way audio and real foldable hardware still need physical

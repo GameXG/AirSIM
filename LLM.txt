@@ -62,6 +62,12 @@ at >=600dp the navigation rail stays on the far left, the right content area cha
 the selected menu and is split into two equal-width independently scrolling panes (Calls:
 recent calls | call functions; Messages, Devices and Settings use the same two-column
 format), while compact windows <600dp keep bottom navigation and single-column content.
+Version 1.0.5 is published as GitHub Release airsim-remote-v1.0.5 (AirSIM.apk 1,827,411
+bytes, SHA-256 81818d3ea718c4053d6263fb9f444a8adf5d29a5d5324c23d5588545d3adc7e1; not
+installed, Relay not deployed, not physically verified on a foldable) and vertically
+centers the entire left navigation rail content with symmetric rail and item padding,
+removing the extra top margin from the Calls entry; the expanded two-column layout and
+compact bottom navigation are unchanged.
 Upstream kai-wu-cortex/AirSIM develop
 (0.9.11, iOS 218 / Android 157) is merged. Operator calls, Relay SMS, lock-screen full
 screen, dual-SIM SMS, OEM two-way audio and real foldable hardware still need physical

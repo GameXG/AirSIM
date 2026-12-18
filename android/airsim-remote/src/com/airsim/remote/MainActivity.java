@@ -149,9 +149,9 @@ public final class MainActivity extends Activity {
         bottomBar.setBackgroundColor(Color.rgb(10, 19, 31));
         if (rail) {
             bottomBar.setOrientation(LinearLayout.VERTICAL);
-            bottomBar.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-            bottomBar.setPadding(Ui.dp(this, 6), Ui.dp(this, 16),
-                    Ui.dp(this, 6), Ui.dp(this, 10));
+            bottomBar.setGravity(Gravity.CENTER);
+            bottomBar.setPadding(Ui.dp(this, 6), Ui.dp(this, 12),
+                    Ui.dp(this, 6), Ui.dp(this, 12));
         } else {
             bottomBar.setOrientation(LinearLayout.HORIZONTAL);
             bottomBar.setGravity(Gravity.CENTER);
@@ -190,7 +190,7 @@ public final class MainActivity extends Activity {
         item.setCompoundDrawableTintList(ColorStateList.valueOf(Ui.MUTED));
         item.setCompoundDrawablePadding(Ui.dp(this, 4));
         if (Ui.useSideRail(this)) {
-            item.setPadding(Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 8));
+            item.setPadding(Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8));
         } else {
             item.setPadding(Ui.dp(this, 6), Ui.dp(this, 5), Ui.dp(this, 6), Ui.dp(this, 3));
         }
@@ -199,7 +199,6 @@ public final class MainActivity extends Activity {
         if (Ui.useSideRail(this)) {
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 76));
-            if (target == Page.CALLS) params.topMargin = Ui.dp(this, 6);
             bottomBar.addView(item, params);
         } else {
             bottomBar.addView(item, new LinearLayout.LayoutParams(
@@ -1554,7 +1553,7 @@ public final class MainActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "1.0.4";
+            return "1.0.5";
         }
     }
 
